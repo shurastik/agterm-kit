@@ -3,6 +3,7 @@ package apply
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestTurnFromStop(t *testing.T) {
@@ -90,5 +91,47 @@ func TestTurnMarshalRoundTrip(t *testing.T) {
 	}
 	if got := string((Turn{Round: 1, State: TurnRunning}).Marshal()); got != `{"round":1,"state":"running"}`+"\n" {
 		t.Errorf("running = %q", got)
+	}
+}
+
+func TestTurnFailedAtRoundTrip(t *testing.T) {
+	at := time.Date(2026, 12, 6, 23, 15, 7, 123456789, time.UTC)
+	tn := Turn{Round: 3, State: TurnStopped, FailedAt: at}
+	b := tn.Marshal()
+	if got, want := string(b), `{"round":3,"state":"stopped","failed_at":"2026-12-06T23:15:07.123456789Z"}`+"\n"; got != want {
+		t.Fatalf("marshal = %q, want %q", got, want)
+	}
+	got, err := ParseTurn(b)
+	if err != nil || got.Round != 3 || got.State != TurnStopped || !got.FailedAt.Equal(at) || !got.Failed() {
+		t.Fatalf("parse = %+v, %v", got, err)
+	}
+	// a non-UTC time is stored in UTC and is the same instant
+	zone := time.FixedZone("x", 2*3600)
+	got, err = ParseTurn(Turn{Round: 1, State: TurnStopped, FailedAt: at.In(zone)}.Marshal())
+	if err != nil || !got.FailedAt.Equal(at) {
+		t.Fatalf("zone round trip = %+v, %v", got, err)
+	}
+	// zero is omitted, and a plain turn is not failed
+	if s := string(Turn{Round: 1, State: TurnStopped}.Marshal()); s != `{"round":1,"state":"stopped"}`+"\n" {
+		t.Fatalf("no failure = %q", s)
+	}
+	plain, _ := ParseTurn([]byte(`{"round":1,"state":"stopped"}`))
+	if plain.Failed() || !plain.FailedAt.IsZero() {
+		t.Fatalf("plain turn failed: %+v", plain)
+	}
+	if (Turn{Round: 1, State: TurnRunning, FailedAt: at}).Failed() {
+		t.Fatal("a running turn is not failed")
+	}
+}
+
+func TestParseTurnRejectsBadFailedAt(t *testing.T) {
+	for _, in := range []string{
+		`{"round":1,"state":"stopped","failed_at":"yesterday"}`,
+		`{"round":1,"state":"stopped","failed_at":"2026-12-06"}`,
+		`{"round":1,"state":"stopped","failed_at":5}`,
+	} {
+		if _, err := ParseTurn([]byte(in)); err == nil {
+			t.Errorf("%q: want error", in)
+		}
 	}
 }

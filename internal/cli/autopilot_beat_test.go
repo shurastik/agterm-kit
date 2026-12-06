@@ -188,6 +188,7 @@ func TestBeatUnarmedSendKeepsOneWait(t *testing.T) {
 	dir := applyDir(root)
 	writeReport(t, dir, 1, doneReport)
 	*h = *newHarnessLike(t, h)
+	setTurnHooks(t, dir, false) // a run with turn hooks polls turn.json between slices
 	pollSlice = 5 * time.Second
 	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "completed"}, {Status: "active"}}
 	msg := filepath.Join(t.TempDir(), "m.md")

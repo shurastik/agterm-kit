@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shurastik/agterm-kit/assets"
 	"github.com/shurastik/agterm-kit/internal/apply"
@@ -24,6 +25,7 @@ const hookInputLimit = 1 << 20
 const (
 	hookTurn = "turn" // UserPromptSubmit: a turn starts
 	hookStop = "stop" // Stop: a turn ends
+	hookFail = "fail" // StopFailure: a turn ends on an API error
 )
 
 // applierSettings is the settings layer of a claude applier: the deny rules of
@@ -55,7 +57,7 @@ func applierSettings(exe, dir string, w config.Worker) ([]byte, error) {
 		"Stop":             {hook(hookStop)},
 		// A final API error (rate limit, authentication) ends the turn with
 		// StopFailure instead of Stop: without it the state would stay running.
-		"StopFailure": {hook(hookStop)},
+		"StopFailure": {hook(hookFail)},
 	}
 	if w.Provider != "" {
 		status := func(state string) hookEntry {
@@ -87,7 +89,10 @@ var sandboxWriteDirs = []string{"~/Library/Caches/go-build", "~/.cache/go-build"
 // s: the Bash sandbox must start (failIfUnavailable) and has no way out
 // (allowUnsandboxedCommands false), sandboxed commands run without a prompt,
 // and the network is the default allowlist plus the worker's sandbox_domains,
-// strictly: a host outside it is denied without a permission prompt, and the Go
+// strictly: a host outside it is denied without a permission prompt, loopback
+// ports may be bound (allowLocalBinding: the profile is fixed at session start,
+// so it must be in the file from the beginning), every Bash command runs
+// without a prompt (allow "Bash"; deny rules still win), and the Go
 // caches are writable (sandboxWriteDirs). WebFetch
 // and WebSearch are outside the sandbox, so they are denied.
 func sandboxed(s map[string]any, w config.Worker) {
@@ -103,8 +108,9 @@ func sandboxed(s map[string]any, w config.Worker) {
 		"autoAllowBashIfSandboxed": true,
 		"allowUnsandboxedCommands": false,
 		"network": map[string]any{
-			"allowedDomains":  domains,
-			"strictAllowlist": true,
+			"allowedDomains":    domains,
+			"strictAllowlist":   true,
+			"allowLocalBinding": true,
 		},
 		"filesystem": map[string]any{"allowWrite": slices.Clone(sandboxWriteDirs)},
 	}
@@ -115,16 +121,21 @@ func sandboxed(s map[string]any, w config.Worker) {
 	}
 	deny, _ := perms["deny"].([]any)
 	perms["deny"] = append(deny, "WebFetch", "WebSearch")
+	// autoAllowBashIfSandboxed covers foreground commands only: a background or
+	// "too complex" command would open a prompt nobody answers overnight. Deny
+	// rules are checked before allow, and the sandbox still wraps every command.
+	allow, _ := perms["allow"].([]any)
+	perms["allow"] = append(allow, "Bash")
 }
 
-// ApplyHook implements the hidden `agk apply hook <turn|stop> <run-dir>`: it
+// ApplyHook implements the hidden `agk apply hook <turn|stop|fail> <run-dir>`: it
 // records the claude applier's turn state in <run-dir>/turn.json from the hook
 // input on stdin. It never sets the agent status. Whatever goes wrong it
 // writes nothing, prints nothing and exits 0: UserPromptSubmit stdout would
 // land in the applier's context, Stop stdout is parsed as a decision, and a
 // failing hook must not stop the applier.
 func (e *Env) ApplyHook(_ context.Context, args []string) int {
-	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop) {
+	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop && args[0] != hookFail) {
 		return ExitOK
 	}
 	dir := args[1]
@@ -155,6 +166,16 @@ func (e *Env) ApplyHook(_ context.Context, args []string) int {
 		if next, err = apply.TurnFromStop(prev.Round, input); err != nil {
 			return ExitOK
 		}
+	case hookFail:
+		// The input is not read: a failed turn has nothing in flight.
+		if !havePrev {
+			return ExitOK
+		}
+		at := e.Now().UTC()
+		if !at.After(prev.FailedAt) {
+			at = prev.FailedAt.Add(time.Nanosecond) // one failure, one identity
+		}
+		next = apply.Turn{Round: prev.Round, State: apply.TurnStopped, FailedAt: at}
 	}
 	_ = fsx.ReplaceFile(filepath.Join(dir, apply.TurnFile), next.Marshal(), 0o644)
 	return ExitOK

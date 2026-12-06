@@ -289,6 +289,38 @@ func (e *Env) currentStatus(ctx context.Context, companion string) (string, erro
 // it reports the turn over, the line is typed anyway, with a warning. A
 // refusal returns an error and types nothing.
 func (e *Env) typeWhenIdle(ctx context.Context, w workerRole, companion, line, what string, timeout time.Duration, deadline time.Time, settle *settler) (started bool, err error) {
+	return e.typeWhenIdleIf(ctx, w, companion, line, what, timeout, deadline, settle, nil)
+}
+
+// typeOpts tunes typeWhenIdleIf for a claude applier that records its turn
+// state; every field is optional.
+type typeOpts struct {
+	// guard is checked after the turn-over wait, right before the line is
+	// typed: false means the reason for typing is gone, and nothing is typed.
+	guard func() bool
+	// over reports that turn.json records the applier's turn as stopped with
+	// nothing in flight. The turn then counts as over whatever the agent status
+	// says (a native applier's status can stay active); a permission prompt
+	// still refuses.
+	over func() bool
+	// started reports file evidence that the typed line started a turn (a turn
+	// state of the new turn, or its report). When the status was already
+	// active at typing, only this confirms the start.
+	started func() bool
+}
+
+// errGuard marks a typeWhenIdleIf refusal because the guard no longer held.
+var errGuard = errors.New("guard no longer holds")
+
+// typeWhenIdleIf is typeWhenIdle with a guard: checked after the turn-over
+// wait, right before the line is typed, it returns false when the reason for
+// typing is gone, and nothing is typed (error kind errGuard).
+func (e *Env) typeWhenIdleIf(ctx context.Context, w workerRole, companion, line, what string, timeout time.Duration, deadline time.Time, settle *settler, opts *typeOpts) (started bool, err error) {
+	if opts == nil {
+		opts = &typeOpts{}
+	}
+	guard := opts.guard
+	activeBefore := false
 	until := []string{"completed", "blocked", "idle"}
 	busy := &idleError{agterm.ErrTimeout, fmt.Sprintf("the %s %s is busy: its turn did not end within %d s", w.name, companion, int(timeout/time.Second))}
 	var status string
@@ -298,6 +330,26 @@ func (e *Env) typeWhenIdle(ctx context.Context, w workerRole, companion, line, w
 	// or the caller's deadline when that is earlier.
 	wctx, end := ctx, time.Time{}
 	switch {
+	case settle == nil && opts.over != nil:
+		// The recorded turn end is the evidence, whenever it lands: checked now
+		// and between the slices of the wait. Only a prompt or a gone companion
+		// still refuses.
+		recorded := opts.over()
+		if !recorded {
+			status, err, recorded, _ = e.waitPolling(ctx, companion, until, timeout, opts.over)
+		}
+		if recorded && err == nil && status == "" {
+			cur, cerr := e.currentStatus(ctx, companion)
+			if cerr != nil {
+				err = agterm.ErrGone
+			} else {
+				status = cur
+				activeBefore = cur == "active"
+				if cur == "" {
+					status = "completed"
+				}
+			}
+		}
 	case settle == nil && e.beat != nil:
 		// An autopilot run keeps its line alive: wait in slices, with a done
 		// check that never fires, so the long wait beats like any other.
@@ -355,6 +407,9 @@ func (e *Env) typeWhenIdle(ctx context.Context, w workerRole, companion, line, w
 		}
 		settle.reset()
 	}
+	if guard != nil && !guard() {
+		return false, &idleError{errGuard, fmt.Sprintf("the %s %s moved on its own; %s is not typed", w.name, companion, what)}
+	}
 	if err := e.Ctl.Type(ctx, companion, line+"\r"); err != nil {
 		if errors.Is(err, agterm.ErrGone) {
 			return false, &idleError{agterm.ErrGone, fmt.Sprintf("the %s %s is gone; %s", w.name, companion, w.restart)}
@@ -365,11 +420,50 @@ func (e *Env) typeWhenIdle(ctx context.Context, w workerRole, companion, line, w
 	if !deadline.IsZero() && deadline.Before(startBy) {
 		startBy = deadline
 	}
-	if why, hint := e.confirmStart(ctx, companion, line, startBy); why != "" {
+	confirm := func() (string, string) { return e.confirmStart(ctx, companion, line, startBy) }
+	if activeBefore && opts.started != nil {
+		// The status was active before the line: it cannot confirm the start.
+		confirm = func() (string, string) { return e.confirmStartByFiles(ctx, companion, opts.started, startBy) }
+	}
+	if why, hint := confirm(); why != "" {
 		fmt.Fprintf(e.Stderr, "agk: warning: %s %s did not report %s as started: %s; %s\n", w.name, companion, what, why, hint)
 		return false, nil
 	}
 	return true, nil
+}
+
+// confirmStartByFiles is confirmStart for a worker whose status was already
+// active when the line was typed: only the files (started) confirm, or a status
+// that turns active after another one since the line was typed. It polls in
+// pollSlice steps until end.
+func (e *Env) confirmStartByFiles(ctx context.Context, companion string, started func() bool, end time.Time) (why, hint string) {
+	budget := end.Sub(e.Now())
+	sawOther := false
+	for {
+		if started() {
+			return "", ""
+		}
+		if budget <= 0 {
+			return "turn.json shows no new turn and there is no report", hintLook
+		}
+		cur, err := e.currentStatus(ctx, companion)
+		switch {
+		case err != nil:
+			return err.Error(), hintLook
+		case cur == "blocked":
+			return "the status is \"blocked\"", hintPrompt
+		case cur != "" && cur != "active":
+			sawOther = true
+		case cur == "active" && sawOther:
+			return "", ""
+		}
+		slice := min(pollSlice, budget)
+		t0 := e.Now()
+		if _, err := e.Ctl.Wait(ctx, companion, []string{"blocked"}, slice); err != nil && !errors.Is(err, agterm.ErrTimeout) {
+			return err.Error(), hintLook
+		}
+		budget -= max(slice, e.Now().Sub(t0))
+	}
 }
 
 // What the warning tells the user to do, by why the line was not confirmed.

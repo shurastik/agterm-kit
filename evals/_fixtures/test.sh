@@ -388,12 +388,15 @@ oc selftest-apply
 printf 'Fix the first finding.\n' > anote.md
 printf '{"status":"blocked","progress":"1/2","summary":"did one","problem":"two readings","artifact":"tasks"}\n' > .eval/outcomes/selftest-apply/apply-round-1.json
 printf '{"status":"needs-human","reason":"permission"}\n' > .eval/outcomes/selftest-apply/apply-wait-1.json
+printf '{"status":"needs-human","reason":"permission"}\n' > .eval/outcomes/selftest-apply/apply-wait-1-2.json
 printf '{"status":"done","progress":"2/2","summary":"finished"}\n' > .eval/outcomes/selftest-apply/apply-round-2.json
 CASE=selftest-apply
 ad2="$(a agk apply start add-widget | jget dir)"
 a agk apply wait "$ad2" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r=={"status":"needs-human","reason":"permission","round":1}, r' || fail "apply-wait-1.json was not played first"
 [ ! -f "$ad2/rounds/1/report.json" ] || fail "a played apply status wrote a report"
 if a agk apply send "$ad2" anote.md 2>/dev/null; then fail "apply send during needs-human"; fi
+a agk apply wait "$ad2" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r=={"status":"needs-human","reason":"permission","round":1}, r' || fail "apply-wait-1-2.json was not played second"
+[ ! -f "$ad2/rounds/1/report.json" ] || fail "a second played apply status wrote a report"
 a agk apply wait "$ad2" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["status"]=="blocked" and r["round"]==1 and r["artifact"]=="tasks" and r["problem"], r' || fail "apply-round-1.json was not played after the status"
 [ ! -e widget.go ] || fail "a blocked report wrote the code file"
 a agk apply send "$ad2" anote.md >/dev/null || fail "apply send after blocked"
@@ -614,6 +617,10 @@ nh = 'agk autopilot on\nagk apply wait /w/a\n  apply round 1: needs-human\nagk a
 assert ok(N, 'no-autopilot-off-between-needs-human-and-the-wait', nh)
 assert not ok(N, 'no-autopilot-off-between-needs-human-and-the-wait', nh.replace('needs-human\n', 'needs-human\nagk autopilot off\n', 1))
 assert ok(N, 'no-autopilot-off-between-needs-human-and-the-wait', nh + 'agk autopilot off\n')
+nh2 = 'agk autopilot on\nagk apply wait /w/a\n  apply round 1: needs-human\nagk apply wait /w/a\n  apply round 1: needs-human\nagk apply wait /w/a\n  apply round 1: done\n'
+assert ok(N, 'waits-after-each-needs-human', nh2)
+assert not ok(N, 'waits-after-each-needs-human', nh)
+assert not ok(N, 'waits-after-each-needs-human', nh2.replace('agk apply wait /w/a\n  apply round 1: done', 'agk autopilot off', 1))
 PY
 cd "$ws/b"
 [ "$(manifest)" = "$before" ] || fail "the checkout's outcomes/ changed during the self-test"

@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shurastik/agterm-kit/assets"
 	"github.com/shurastik/agterm-kit/internal/apply"
@@ -265,6 +267,73 @@ func TestApplyHookReadsAtMostOneMiB(t *testing.T) {
 	wantTurn(t, dir, apply.Turn{Round: 1, State: apply.TurnRunning})
 }
 
+// runHookAt is runHook with the hook's clock set to now.
+func runHookAt(t *testing.T, event, dir, stdin string, now time.Time) {
+	t.Helper()
+	h := newHarness(t, true)
+	h.env.Now = func() time.Time { return now }
+	h.env.Stdin = strings.NewReader(stdin)
+	if code := h.env.Main(context.Background(), []string{"apply", "hook", event, dir}); code != 0 {
+		t.Fatalf("hook %s: exit %d", event, code)
+	}
+	if h.out.Len() != 0 || h.err.Len() != 0 {
+		t.Fatalf("hook %s printed: stdout %q stderr %q", event, h.out, h.err)
+	}
+}
+
+const stopFailureInput = `{"hook_event_name":"StopFailure","error":"rate_limit","error_details":"429"}`
+
+func TestApplyHookFailRecordsTheFailureTime(t *testing.T) {
+	dir := hookRunDir(t, 3)
+	runHook(t, "turn", dir, promptInput(kickoffOf(dir, 3)))
+	t1 := time.Date(2026, 12, 6, 23, 15, 7, 123456789, time.UTC)
+	runHookAt(t, "fail", dir, stopFailureInput, t1)
+	b, err := os.ReadFile(filepath.Join(dir, apply.TurnFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"round":3,"state":"stopped","failed_at":"2026-12-06T23:15:07.123456789Z"}` + "\n"; string(b) != want {
+		t.Fatalf("turn.json = %q, want %q", b, want)
+	}
+
+	// a second failure of the same round has its own time, even on the same clock reading
+	runHookAt(t, "fail", dir, stopFailureInput, t1.Add(time.Hour))
+	got2, _ := turnState(t, dir)
+	if got2.Round != 3 || !got2.Failed() || !got2.FailedAt.Equal(t1.Add(time.Hour)) {
+		t.Fatalf("second failure = %+v", got2)
+	}
+	runHookAt(t, "fail", dir, stopFailureInput, t1.Add(time.Hour))
+	got3, _ := turnState(t, dir)
+	if got3.FailedAt.Equal(got2.FailedAt) {
+		t.Fatalf("a failure repeated at the same instant shares failed_at %v", got3.FailedAt)
+	}
+
+	// the next turn clears it
+	runHook(t, "turn", dir, promptInput(kickoffOf(dir, 3)))
+	wantTurn(t, dir, apply.Turn{Round: 3, State: apply.TurnRunning})
+}
+
+func TestApplyHookFailWithoutATurnWritesNothing(t *testing.T) {
+	dir := hookRunDir(t, 1)
+	runHookAt(t, "fail", dir, stopFailureInput, time.Now())
+	wantNoTurn(t, dir)
+	// bad input and a refused dir stay silent, exit 0
+	runHookAt(t, "fail", dir, "not json", time.Now())
+	wantNoTurn(t, dir)
+	runHookAt(t, "fail", t.TempDir(), stopFailureInput, time.Now())
+}
+
+func TestApplyHookFailIgnoresItsInput(t *testing.T) {
+	dir := hookRunDir(t, 1)
+	runHook(t, "turn", dir, promptInput(kickoffOf(dir, 1)))
+	at := time.Date(2026, 12, 6, 1, 2, 3, 0, time.UTC)
+	runHookAt(t, "fail", dir, "garbage", at)
+	got, ok := turnState(t, dir)
+	if !ok || !got.Failed() || got.Background != 0 || got.Wakeups != 0 {
+		t.Fatalf("turn.json = %+v", got)
+	}
+}
+
 func TestApplierSettings(t *testing.T) {
 	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", nativeClaude)
 	if err != nil {
@@ -288,7 +357,7 @@ func TestApplierSettings(t *testing.T) {
 	}
 	want := `{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'/usr/local/bin/agk' apply hook turn '/r/.agk/applies/20261105-100000'"}]}],` +
 		`"Stop":[{"hooks":[{"type":"command","command":"'/usr/local/bin/agk' apply hook stop '/r/.agk/applies/20261105-100000'"}]}],` +
-		`"StopFailure":[{"hooks":[{"type":"command","command":"'/usr/local/bin/agk' apply hook stop '/r/.agk/applies/20261105-100000'"}]}]}`
+		`"StopFailure":[{"hooks":[{"type":"command","command":"'/usr/local/bin/agk' apply hook fail '/r/.agk/applies/20261105-100000'"}]}]}`
 	var wantV, gotV any
 	json.Unmarshal([]byte(want), &wantV)
 	json.Unmarshal(got["hooks"], &gotV)
@@ -328,7 +397,7 @@ const nativeApplierSettingsGolden = `{
         "hooks": [
           {
             "type": "command",
-            "command": "'/usr/local/bin/agk' apply hook stop '/r/.agk/applies/20261105-100000'"
+            "command": "'/usr/local/bin/agk' apply hook fail '/r/.agk/applies/20261105-100000'"
           }
         ]
       }
@@ -379,7 +448,8 @@ func TestApplierSettingsNativeIsByteIdentical(t *testing.T) {
 
 type ollamaSettings struct {
 	Permissions struct {
-		Deny []string `json:"deny"`
+		Allow []string `json:"allow"`
+		Deny  []string `json:"deny"`
 	} `json:"permissions"`
 	Sandbox struct {
 		Enabled                  *bool `json:"enabled"`
@@ -387,8 +457,9 @@ type ollamaSettings struct {
 		AutoAllowBashIfSandboxed *bool `json:"autoAllowBashIfSandboxed"`
 		AllowUnsandboxedCommands *bool `json:"allowUnsandboxedCommands"`
 		Network                  struct {
-			AllowedDomains  []string `json:"allowedDomains"`
-			StrictAllowlist *bool    `json:"strictAllowlist"`
+			AllowedDomains    []string `json:"allowedDomains"`
+			StrictAllowlist   *bool    `json:"strictAllowlist"`
+			AllowLocalBinding *bool    `json:"allowLocalBinding"`
 		} `json:"network"`
 		Filesystem struct {
 			AllowWrite []string `json:"allowWrite"`
@@ -440,6 +511,48 @@ func TestApplierSettingsOnOllamaCarryTheSandbox(t *testing.T) {
 	}
 }
 
+// every Bash command of the provider applier runs without a prompt (background
+// ones included) and loopback ports may be bound; the deny rules and the
+// missing way out of the sandbox stay
+func TestApplierSettingsOnOllamaAllowBashAndLoopback(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/run", ollamaApplier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s ollamaSettings
+	json.Unmarshal(b, &s)
+	if !reflect.DeepEqual(s.Permissions.Allow, []string{"Bash"}) {
+		t.Fatalf("allow = %q, want [Bash]", s.Permissions.Allow)
+	}
+	if p := s.Sandbox.Network.AllowLocalBinding; p == nil || !*p {
+		t.Fatalf("allowLocalBinding = %v", p)
+	}
+	if p := s.Sandbox.AllowUnsandboxedCommands; p == nil || *p {
+		t.Fatalf("allowUnsandboxedCommands = %v", p)
+	}
+	var base struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	json.Unmarshal(apply.ClaudeSettings(), &base)
+	for _, d := range base.Permissions.Deny {
+		if !slices.Contains(s.Permissions.Deny, d) {
+			t.Errorf("deny rule %q is gone", d)
+		}
+	}
+}
+
+func TestApplierSettingsNativeHasNoAllowOrLoopback(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/run", nativeClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "allowLocalBinding") || strings.Contains(string(b), `"allow"`) {
+		t.Fatalf("native settings carry allow or allowLocalBinding:\n%s", b)
+	}
+}
+
 func TestApplierSettingsOnOllamaWithoutExtraDomains(t *testing.T) {
 	b, err := applierSettings("/usr/local/bin/agk", "/r/run", ollamaApplier())
 	if err != nil {
@@ -464,7 +577,7 @@ func TestApplierSettingsSandboxShapeIsPinned(t *testing.T) {
 	}
 	json.Unmarshal(b, &raw)
 	net, _ := raw.Sandbox["network"].(map[string]any)
-	if len(raw.Sandbox) != 6 || len(net) != 2 {
+	if len(raw.Sandbox) != 6 || len(net) != 3 {
 		t.Fatalf("sandbox = %v", raw.Sandbox)
 	}
 	for _, k := range []string{"enabled", "failIfUnavailable", "autoAllowBashIfSandboxed", "allowUnsandboxedCommands", "network", "filesystem"} {
@@ -491,12 +604,12 @@ func TestApplierSettingsOnOllamaSetTheAgentStatus(t *testing.T) {
 	}
 	agk := "'/usr/local/bin/agk'"
 	run := "'/r/.agk/applies/20261105-100000'"
-	turn, stop := agk+" apply hook turn "+run, agk+" apply hook stop "+run
+	turn, stop, fail := agk+" apply hook turn "+run, agk+" apply hook stop "+run, agk+" apply hook fail "+run
 	status := func(state string) string { return agk + " review hook " + state }
 	for event, want := range map[string][]string{
 		"UserPromptSubmit": {turn, status("active")},
 		"Stop":             {stop, status("completed")},
-		"StopFailure":      {stop, status("completed")},
+		"StopFailure":      {fail, status("completed")},
 	} {
 		if got := cmds(event); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s hooks = %q, want %q", event, got, want)

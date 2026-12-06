@@ -53,10 +53,17 @@ in.
      (`proposal`, `specs`, `design`, `tasks` or `finding`); once the artifact is fixed, send a note
      (step 3) to continue.
    - `needs-human`: `reason` `permission` (a permission prompt is open in the companion),
-     `no-report` (the turn ended without a report, often a question) or `invalid-report`. Tell the
-     user to look at the companion; wait again or send a note once it is resolved.
+     `no-report` (the turn ended without a report, often a question), `invalid-report` or
+     `api-error` (the model endpoint kept failing: agk retried the turn 8 times over about two
+     hours, or the retry line never started). Tell the user to look at the companion; wait again or
+     send a note once it is resolved. A wait again on a `needs-human` that nothing has changed
+     since does not return at once: it blocks until the prompt is answered, the applier moves (a
+     new turn, the report) or the timeout passes, so start it in the background right after telling
+     the user.
    - `cancelled`: the user closed the companion. Ask before starting over.
-   - `running`: the timeout passed; wait again. With `reason` `background` (and a `background` count)
+   - `running`: the timeout passed; wait again. With `reason` `retry` (and `retries`) the applier's
+     turn ended on an API error and agk is pausing before it types the round's kickoff line again:
+     wait again, no user needed. With `reason` `background` (and a `background` count)
      the applier ended its turn with background work still in flight (a test run, a shell or a
      monitor, a scheduled wakeup) and will resume by itself: this is a pause, not a question. Wait
      again. If the next wait ends the same way, show the user the `background` count and point

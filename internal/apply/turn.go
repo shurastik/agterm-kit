@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // TurnFile is the run-level turn state of a claude applier: the hooks write
@@ -17,13 +18,30 @@ const (
 )
 
 // Turn is the applier's turn state with the round the turn belongs to. It
-// holds counts only, never model text.
+// holds counts and a time only, never model text.
 type Turn struct {
+	Round      int
+	State      string
+	Background int
+	Wakeups    int
+	// FailedAt is the time of the API error that ended the turn (the
+	// StopFailure hook); zero for a turn that did not fail. It is the identity
+	// of one failure: two failures of a round never share it.
+	FailedAt time.Time
+}
+
+// turnWire is the file form of Turn; the failure time is RFC 3339 with
+// nanoseconds and omitted when there is none.
+type turnWire struct {
 	Round      int    `json:"round"`
 	State      string `json:"state"`
 	Background int    `json:"background,omitempty"`
 	Wakeups    int    `json:"wakeups,omitempty"`
+	FailedAt   string `json:"failed_at,omitempty"`
 }
+
+// Failed reports a turn that ended on an API error.
+func (t Turn) Failed() bool { return t.State == TurnStopped && !t.FailedAt.IsZero() }
 
 // InFlight is the number of background tasks and scheduled wakeups still
 // pending when the turn ended.
@@ -35,15 +53,27 @@ func (t Turn) Paused() bool { return t.State == TurnStopped && t.InFlight() > 0 
 
 // Marshal is the file content of t.
 func (t Turn) Marshal() []byte {
-	b, _ := json.Marshal(t) // plain struct of ints and strings
+	w := turnWire{Round: t.Round, State: t.State, Background: t.Background, Wakeups: t.Wakeups}
+	if !t.FailedAt.IsZero() {
+		w.FailedAt = t.FailedAt.UTC().Format(time.RFC3339Nano)
+	}
+	b, _ := json.Marshal(w) // plain struct of ints and strings
 	return append(b, '\n')
 }
 
 // ParseTurn validates the content of turn.json.
 func ParseTurn(b []byte) (Turn, error) {
-	var t Turn
-	if err := json.Unmarshal(b, &t); err != nil {
+	var w turnWire
+	if err := json.Unmarshal(b, &w); err != nil {
 		return Turn{}, fmt.Errorf("turn state is not a JSON object: %v", err)
+	}
+	t := Turn{Round: w.Round, State: w.State, Background: w.Background, Wakeups: w.Wakeups}
+	if w.FailedAt != "" {
+		at, err := time.Parse(time.RFC3339Nano, w.FailedAt)
+		if err != nil {
+			return Turn{}, fmt.Errorf("turn state failed_at %q is not an RFC 3339 time", w.FailedAt)
+		}
+		t.FailedAt = at.UTC()
 	}
 	switch {
 	case t.Round < 1:

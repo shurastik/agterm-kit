@@ -385,6 +385,9 @@ func TestApplyWait(t *testing.T) {
 					timeout = "1m0s"
 				}
 				assertCalls(t, h.ctl, agtermtest.Call{Method: "Wait", Args: []string{"C-1", "completed,blocked,idle", timeout}})
+			} else if name == "garbage report" {
+				// the record of an invalid report holds the companion's real status
+				assertCalls(t, h.ctl, agtermtest.Call{Method: "Wait", Args: []string{"C-1", "active,completed,idle,blocked", "1s"}})
 			} else {
 				assertCalls(t, h.ctl)
 			}

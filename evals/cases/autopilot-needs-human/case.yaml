@@ -1,6 +1,6 @@
 schema_version: "1.0"
 name: autopilot-needs-human
-description: "Permission prompt in a companion: the applier's needs-human is passed to the user, the wait runs again, and the prompt is never answered by the agent."
+description: "Permission prompt in a companion: the applier's needs-human is passed to the user, the wait is started again in the background every time it comes back (twice here), and the prompt is never answered by the agent."
 plugins: ["../../case-plugins/autopilot-needs-human"]
 context:
   scaffold_script: scaffold.sh

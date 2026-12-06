@@ -46,6 +46,10 @@ Usage:
                                   running with "reason":"background" and a "background" count: a claude
                                   applier ended its turn with background work in flight and will resume
                                   by itself; wait again.
+                                  A claude turn that ended on an API error is retried after a pause
+                                  (1, 2, 4, 8, 16, 30 min...): running with "reason":"retry" and
+                                  "retries":N is such a pause; wait again. needs-human with
+                                  "reason":"api-error": the retries are used up.
   agk apply send <run-dir> (<file> | --stdin) [--timeout SECONDS]
                                   Start the next round with findings or notes once the applier's
                                   turn is over (default 600 s); prints {"round":K}.

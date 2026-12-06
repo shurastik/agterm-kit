@@ -55,11 +55,22 @@ type Outcome struct {
 	// Background is the number of background tasks and wakeups in flight when
 	// the applier is paused (Reason "background").
 	Background int `json:"background,omitempty"`
+	// Retries is the number of retries of a failed turn made in the round
+	// (Reason "retry").
+	Retries int `json:"retries,omitempty"`
 }
 
 // ReasonBackground marks a running outcome whose applier ended its turn with
 // work in flight: it is paused, waiting to be woken up.
 const ReasonBackground = "background"
+
+// ReasonRetry marks a running outcome whose applier's turn ended on an API
+// error and waits for the next retry; ReasonAPIError marks the needs-human
+// outcome of a failure that no retry resolved.
+const (
+	ReasonRetry    = "retry"
+	ReasonAPIError = "api-error"
+)
 
 // Decide maps round k's report (nil when absent), the companion's matched
 // status, the wait error (nil, agterm.ErrGone or agterm.ErrTimeout) and the
@@ -69,7 +80,9 @@ const ReasonBackground = "background"
 // state of round k counts; one of another round is treated as missing, which
 // decides from the status alone. A turn that is still running, or that ended
 // with work in flight, is not over whatever the status says: it keeps the
-// outcome `running`, with reason "background" for the paused one.
+// outcome `running`, with reason "background" for the paused one. A turn that
+// ended on an API error is not a missing report: it is `running` with reason
+// "retry" (agk apply wait retries it).
 func Decide(k int, report []byte, status string, waitErr error, turn *Turn) Outcome {
 	if report != nil {
 		r, err := ParseReport(report)
@@ -86,6 +99,9 @@ func Decide(k int, report []byte, status string, waitErr error, turn *Turn) Outc
 	if current != nil && current.Paused() {
 		running.Reason, running.Background = ReasonBackground, current.InFlight()
 	}
+	if current != nil && current.Failed() {
+		running.Reason = ReasonRetry
+	}
 	switch {
 	case errors.Is(waitErr, agterm.ErrGone):
 		return Outcome{Status: "cancelled", Round: k}
@@ -94,7 +110,7 @@ func Decide(k int, report []byte, status string, waitErr error, turn *Turn) Outc
 	case status == "blocked":
 		return Outcome{Status: "needs-human", Round: k, Reason: "permission"}
 	case status == "completed" || status == "idle":
-		if current != nil && (current.State == TurnRunning || current.Paused()) {
+		if current != nil && (current.State == TurnRunning || current.Paused() || current.Failed()) {
 			return running
 		}
 		return Outcome{Status: "needs-human", Round: k, Reason: "no-report"}

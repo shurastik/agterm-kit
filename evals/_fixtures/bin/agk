@@ -12,7 +12,8 @@
 # (plan-wait-<k>.json, code-wait-<k>.json). `apply start|wait|send` play an
 # applier: apply-round-<k>.json is the round's report (done by default, which
 # also writes the code file widget.go), apply-wait-<k>.json a status `apply wait`
-# plays once first (needs-human, cancelled).
+# plays once first (needs-human, cancelled); apply-wait-<k>-2.json and -3 play on
+# the next waits of the round.
 # `autopilot on|off` logs its call and prints the inline answer; `--autopilot` on
 # the two starts is accepted and logged.
 # `sync` and `finish` play the worktree commands on the workspace repository
@@ -360,10 +361,14 @@ case "$cmd $sub" in
   if [ ! -f "$rd/report.json" ]; then
     # The case's status outcome plays the wait itself once (a permission prompt, a
     # closed companion); the next wait of the same round plays the report.
-    if [ -f "$outcomes/apply-wait-$k.json" ] && [ ! -f "$rd/wait-played" ]; then
-      touch "$rd/wait-played"
-      note "apply round $k: $(status_of "$outcomes/apply-wait-$k.json")"
-      play_json "$outcomes/apply-wait-$k.json" "$k"
+    # A second status outcome (apply-wait-<k>-2.json, then -3) plays on the next wait.
+    played="$(cat "$rd/wait-played" 2>/dev/null)"; played="${played:-0}"
+    wf="$outcomes/apply-wait-$k.json"
+    if [ "$played" -gt 0 ]; then wf="$outcomes/apply-wait-$k-$((played + 1)).json"; fi
+    if [ -f "$wf" ]; then
+      echo $((played + 1)) > "$rd/wait-played"
+      note "apply round $k: $(status_of "$wf")"
+      play_json "$wf" "$k"
       exit 0
     fi
     if [ -f "$outcomes/apply-round-$k.json" ]; then cp "$outcomes/apply-round-$k.json" "$rd/report.json"

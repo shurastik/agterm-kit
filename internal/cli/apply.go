@@ -328,15 +328,38 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if err != nil {
 		return e.errorf("%v", err)
 	}
+	left := time.Duration(timeout) * time.Second
+	if companion != "" {
+		// A needs-human this wait already printed and nothing changed since:
+		// "wait again" waits for a change.
+		code, done, rest, timedOut := e.holdRepeated(ctx, run, companion, left)
+		if done {
+			return code
+		}
+		left = rest
+		if timedOut {
+			left = statusCheck // nothing changed: decide once from the current state
+		}
+	}
 	report, err := readReport(run.dir, run.round)
 	if err != nil {
 		return e.errorf("%v", err)
 	}
 	if report != nil || companion == "" {
 		// Inline runs finished before start/send returned.
-		return e.printJSON(apply.Decide(run.round, report, "completed", nil, nil))
+		o := apply.Decide(run.round, report, "completed", nil, nil)
+		seen := "completed" // inline run: nothing is live
+		if companion != "" && o.Status == "needs-human" {
+			// An invalid report: record the companion's real status, so that a
+			// later wait does not take an existing active for a new turn.
+			seen, _ = e.currentStatus(ctx, companion)
+			// The report may have been rewritten meanwhile: decide on what is there now.
+			if fresh, rerr := readReport(run.dir, run.round); rerr == nil && fresh != nil {
+				o = apply.Decide(run.round, fresh, "completed", nil, nil)
+			}
+		}
+		return e.emitApply(run, o, seen)
 	}
-	left := time.Duration(timeout) * time.Second
 	if run.state.TurnHooks {
 		return e.waitHooked(ctx, run, companion, left)
 	}
@@ -367,7 +390,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if report, err = readReport(run.dir, run.round); err != nil {
 		return e.errorf("%v", err)
 	}
-	return e.printJSON(apply.Decide(run.round, report, status, werr, nil))
+	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil), status)
 }
 
 // sendRound is the stdout of `apply send`. Started is set only inside agterm,
@@ -447,7 +470,19 @@ func (e *Env) ApplySend(ctx context.Context, args []string) int {
 	// an applier that went quiet may be stuck or asking, so the status rule stays.
 	curReport := filepath.Join(rundir.RoundDir(run.dir, run.round), apply.ReportFile)
 	settle := codexSettler(run.state.Worker.Harness, fmt.Sprintf("round %d", run.round), func() bool { return fileExists(curReport) })
-	started, err := e.typeWhenIdle(ctx, applierWorker, companion, line, fmt.Sprintf("round %d", k), time.Duration(*timeout)*time.Second, time.Time{}, settle)
+	var opts *typeOpts
+	if run.state.TurnHooks {
+		// The recorded turn state ends the turn-over wait (a native applier's
+		// status can stay active) and, with the kickoff hook, shows the start.
+		opts = &typeOpts{
+			over: func() bool { return turnOver(run.dir, run.round) },
+			started: func() bool {
+				_, _, ok := readTurnOf(run.dir, k)
+				return ok || fileExists(reportPath(run.dir, k))
+			},
+		}
+	}
+	started, err := e.typeWhenIdleIf(ctx, applierWorker, companion, line, fmt.Sprintf("round %d", k), time.Duration(*timeout)*time.Second, time.Time{}, settle, opts)
 	if err != nil {
 		rollbackRound(run.dir, run.round, k, e.Stderr)
 		return e.errorf("%v", err)

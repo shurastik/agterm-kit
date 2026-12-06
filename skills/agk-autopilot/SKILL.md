@@ -63,6 +63,12 @@ These replace every "ask the user", "show the user" and "stop" of the skills thi
   the loop, send no round 6; stop with the report (see **Stops**).
 - **Human-only stops.** Turn to the user only for `needs-human`, a `"started": false` start or send,
   `cancelled`, a round limit, or an `agk` error you cannot fix (exit 1).
+  On `needs-human` tell the user, then start the same wait again in the background before you end
+  your turn, every time, however often the same `needs-human` comes back: never end a turn on it
+  without a wait in flight, and never decide that waiting is pointless (a repeated wait blocks
+  until the prompt is answered or the applier moves, so the user can answer while you are idle).
+  A wait that returns `running` (a timeout, `reason` `background` or `retry`) is waited again
+  without asking.
 - **Autopilot mark.** Pass `--autopilot` to every `agk review start` and `agk apply start` of the
   run, in every step (the plan reviewer, the applier, the code reviewer, the worktree plan reviewer
   of **Applier blocked**), so their companions carry the mark and their waits keep the line alive.
@@ -143,8 +149,10 @@ included), the plan is done: go to step 3.
 ## 3. Implement
 
 Follow the `agk-apply` skill: `agk apply start <change> --autopilot`, then the wait. `needs-human` means the
-applier waits for the user (a permission or trust prompt, a question): tell the user to answer in
-the applier companion, never answer it yourself, and run the wait again.
+applier waits for the user (a permission or trust prompt, a question) or its model endpoint kept
+failing (`reason` `api-error`): tell the user to look at the applier companion, never answer it
+yourself, and start the same wait again in the background before you end your turn, every time it
+comes back. `running` (a timeout, `background`, `retry`) is waited again without asking.
 
 If `agk apply start` printed a `worktree` path (worktree mode), the applier works in that git
 worktree on branch `<change>`, and agk committed `openspec/changes/<change>/` on the base branch

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/shurastik/agterm-kit/internal/agterm"
 )
@@ -71,6 +72,8 @@ func TestDecideWithTurnState(t *testing.T) {
 	earlier := &Turn{Round: 1, State: TurnStopped}
 	earlierPaused := &Turn{Round: 1, State: TurnStopped, Background: 1}
 	later := &Turn{Round: 3, State: TurnStopped, Background: 1}
+	failed := &Turn{Round: 2, State: TurnStopped, FailedAt: time.Date(2026, 12, 6, 23, 0, 0, 0, time.UTC)}
+	retrying := Outcome{Status: "running", Round: 2, Reason: "retry"}
 	noReport := Outcome{Status: "needs-human", Round: 2, Reason: "no-report"}
 	pause := Outcome{Status: "running", Round: 2, Reason: "background", Background: 3}
 	plain := Outcome{Status: "running", Round: 2}
@@ -104,12 +107,30 @@ func TestDecideWithTurnState(t *testing.T) {
 		{"earlier round's pause, timeout", nil, "", agterm.ErrTimeout, earlierPaused, plain},
 		{"later round's state counts as missing", nil, "completed", nil, later, noReport},
 		{"no turn state: status only", nil, "completed", nil, nil, noReport},
+		{"failed turn, status completed: not no-report", nil, "completed", nil, failed, retrying},
+		{"failed turn, status idle: not no-report", nil, "idle", nil, failed, retrying},
+		{"failed turn, timeout", nil, "", agterm.ErrTimeout, failed, retrying},
+		{"failed turn, permission prompt", nil, "blocked", nil, failed, Outcome{Status: "needs-human", Round: 2, Reason: "permission"}},
+		{"failed turn, gone", nil, "", agterm.ErrGone, failed, Outcome{Status: "cancelled", Round: 2}},
+		{"report beats a failed turn", done, "completed", nil, failed, Outcome{Status: "done", Round: 2, Summary: "all green"}},
 	}
 	for _, c := range cases {
 		got := Decide(2, c.report, c.status, c.err, c.turn)
 		if got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestOutcomeJSONOfARetry(t *testing.T) {
+	o := Outcome{Status: "running", Round: 3, Reason: ReasonRetry, Retries: 2}
+	b, err := json.Marshal(o)
+	if err != nil || string(b) != `{"status":"running","round":3,"reason":"retry","retries":2}` {
+		t.Fatalf("%s, %v", b, err)
+	}
+	b, _ = json.Marshal(Outcome{Status: "needs-human", Round: 3, Reason: ReasonAPIError})
+	if string(b) != `{"status":"needs-human","round":3,"reason":"api-error"}` {
+		t.Fatalf("%s", b)
 	}
 }
 

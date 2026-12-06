@@ -173,7 +173,11 @@ agk review wait <run dir>                # {"status":"completed|blocked|needs-hu
 `"started": false` means the worker did not report within a minute, usually a folder-trust or login
 prompt in its companion: answer it there, then wait. `needs-human` means the worker needs you in its
 companion: a question, a permission prompt (`reason` `permission`), or a turn that ended without its
-report or findings file (`no-report` / `no-output`). Nothing is recorded; wait again once it is done.
+report or findings file (`no-report` / `no-output`). Wait again once it is done: `agk apply wait`
+records the `needs-human` it printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
+situation blocks until something changes (the prompt is answered, the applier starts a new turn, the
+report is written, the companion is closed) or the timeout passes, then decides as usual; a new
+permission prompt is reported at once.
 
 A claude applier often starts long work (a test suite, an eval run) as a background shell and ends
 its turn, then resumes by itself when the work finishes. `agk apply wait` does not read that as a
@@ -183,6 +187,24 @@ When the timeout passes during such a pause it prints `{"status":"running","roun
 where `background` counts the tasks and wakeups in flight; wait again. A turn that ended with nothing
 in flight and no report is still `needs-human` / `no-report`. Codex appliers and runs started by an
 older agk have no such hooks and keep deciding from the agent status alone.
+
+A claude applier whose turn ends on an API error (the model endpoint is down, "There's an issue
+with the selected model") is retried by `agk apply wait`: the hook records the failure in `turn.json`,
+and after a pause the wait types the round's kickoff line again, up to 8 times per round. The pauses
+are 1, 2, 4, 8, 16, 30, 30 and 30 minutes, each measured from its own failure, and `rounds/<k>/retries.json`
+keeps the count so a later wait continues the schedule. Each retry is noted on stderr. When the timeout
+passes during a pause it prints `{"status":"running","round":3,"reason":"retry","retries":2}`; wait
+again. When the retries are used up, or the retry line never starts, it prints `needs-human` with
+`reason` `api-error`. A report, a permission prompt or a turn you started yourself in the companion
+cancels the retry. Only runs started by this agk version have the hook.
+
+A native claude applier's agent status can stay `active` after its turn ended (your own status hooks
+do not run on an API error). For a run with turn hooks, `turn.json` recording the latest round as
+stopped with nothing in flight therefore counts as the turn being over for `agk apply send` and for
+the retry, whatever the status says (a permission prompt still refuses). A line typed into such a
+run is confirmed as started only by a turn state of the new round or its report, so `send` prints
+`"started": false` and a retry `api-error` when the line sits unsent. For the same reason a repeated
+`agk apply wait` does not take the status staying `active` as the applier working again.
 
 A completed review has its findings in `<run dir>/rounds/<round>/review.json`. Send them on and
 re-review:
@@ -556,6 +578,17 @@ agk review start --reviewer codex@ollama:qwen3.8:27b-mlx
   the package registries and source hosts in [`assets/sandbox-domains.txt`](assets/sandbox-domains.txt)
   (Go, GitHub, npm and yarn, PyPI, crates.io); the applier's `sandbox_domains` adds to them, and
   only applies to a claude applier on Ollama.
+- **Every Bash command runs without a permission prompt, inside the sandbox.** The applier's
+  settings carry the allow rule `Bash`, so background commands (`run_in_background`) and compound
+  ones no longer stop an unattended run on a prompt; agk's deny rules still win and the sandbox
+  still wraps every command. Loopback ports may be bound from the start (`allowLocalBinding`), so a
+  test server or an E2E gate runs. That also means a sandboxed command can reach other local
+  services on loopback (for example the Ollama API itself); other hosts stay limited to the
+  allowlist above.
+- **The applier starts without MCP servers, skills and custom commands.** Its argv ends with
+  `--strict-mcp-config` and `--disable-slash-commands` (after your `extra_args`), so their
+  definitions do not fill a local model's first prompt; an MCP server named by `--mcp-config` in
+  `extra_args` still runs. The applier calls `openspec` through Bash and never needs them.
 - **Your Claude settings files are not loaded.** A claude worker on Ollama runs with
   `--setting-sources ""`: the `env`, permissions, hooks and sandbox entries of your user, project
   and local Claude settings cannot reroute it or widen its sandbox (only managed settings and

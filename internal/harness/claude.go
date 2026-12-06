@@ -58,7 +58,8 @@ func onProvider(w config.Worker) bool { return w.Provider != "" }
 
 // providerApplierFlags are applierFlags of a worker on a provider, after the
 // tuning: --setting-sources "" loads no user, project or local settings, so
-// only agk's --settings (and managed settings) apply.
+// only agk's --settings (and managed settings) apply; --strict-mcp-config and
+// --disable-slash-commands drop MCP servers and skills.
 func providerApplierFlags(w config.Worker, f ApplierFiles) []string {
 	var args []string
 	if w.PermissionMode != "" {
@@ -71,7 +72,9 @@ func providerApplierFlags(w config.Worker, f ApplierFiles) []string {
 	if f.Rules != "" {
 		args = append(args, "--append-system-prompt-file", f.Rules)
 	}
-	return args
+	// The applier calls openspec through Bash and never an MCP tool or a skill:
+	// without these flags their definitions fill a local model's first prompt.
+	return append(args, "--strict-mcp-config", "--disable-slash-commands")
 }
 
 func (c *Claude) Interactive(w config.Worker, _ string, f ApplierFiles, session, kickoff string) []string {

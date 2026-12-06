@@ -240,14 +240,16 @@ func TestStreamReviewerOnOllamaDropsSelectors(t *testing.T) {
 }
 
 // claude applier on ollama: the mandatory flags come after the tuning, with
-// --setting-sources "" so no settings file of the user's is loaded.
+// --setting-sources "" so no settings file of the user's is loaded, and with no
+// MCP servers and no skills or custom commands in its first prompt.
 func TestClaudeApplierOnOllamaMandatoryFlagsAfterTuning(t *testing.T) {
 	d := NewClaude(Runtime{})
 	files := ApplierFiles{Settings: "/run/s.json", Rules: "/run/r.md"}
 	w := claudeOllama("inkling-2-mini")
 	w.Effort = "high"
 	w.ExtraArgs = []string{"--max-turns", "9"}
-	mandatory := []string{"--permission-mode", "acceptEdits", "--settings", "/run/s.json", "--setting-sources", "", "--append-system-prompt-file", "/run/r.md"}
+	mandatory := []string{"--permission-mode", "acceptEdits", "--settings", "/run/s.json", "--setting-sources", "", "--append-system-prompt-file", "/run/r.md",
+		"--strict-mcp-config", "--disable-slash-commands"}
 
 	got := d.Interactive(w, "/repo", files, "S-1", "kick")
 	want := append(append([]string{"claude", "--session-id", "S-1", "--model", "inkling-2-mini", "--effort", "high", "--max-turns", "9"}, mandatory...), "kick")
@@ -278,5 +280,10 @@ func TestClaudeApplierNativeArgvUnchanged(t *testing.T) {
 	}
 	if slices.Contains(got, "--setting-sources") {
 		t.Fatal("native applier must keep loading the user's settings")
+	}
+	for _, f := range []string{"--strict-mcp-config", "--disable-slash-commands"} {
+		if slices.Contains(got, f) {
+			t.Fatalf("native applier argv carries %s", f)
+		}
 	}
 }

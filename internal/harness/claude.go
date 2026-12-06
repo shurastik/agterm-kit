@@ -51,7 +51,39 @@ func applierFlags(w config.Worker, f ApplierFiles) []string {
 	return args
 }
 
+// onProvider reports whether w is a claude applier on a provider, which runs
+// confined: its mandatory flags come after the tuning and it loads no settings
+// file of the user's.
+func onProvider(w config.Worker) bool { return w.Provider != "" }
+
+// providerApplierFlags are applierFlags of a worker on a provider, after the
+// tuning: --setting-sources "" loads no user, project or local settings, so
+// only agk's --settings (and managed settings) apply.
+func providerApplierFlags(w config.Worker, f ApplierFiles) []string {
+	var args []string
+	if w.PermissionMode != "" {
+		args = append(args, "--permission-mode", w.PermissionMode)
+	}
+	if f.Settings != "" {
+		args = append(args, "--settings", f.Settings)
+	}
+	args = append(args, "--setting-sources", "")
+	if f.Rules != "" {
+		args = append(args, "--append-system-prompt-file", f.Rules)
+	}
+	return args
+}
+
 func (c *Claude) Interactive(w config.Worker, _ string, f ApplierFiles, session, kickoff string) []string {
+	if onProvider(w) {
+		argv := []string{c.Bin}
+		if session != "" {
+			argv = append(argv, "--session-id", session)
+		}
+		argv = append(argv, claudeTuning(w)...)
+		argv = append(argv, providerApplierFlags(w, f)...)
+		return append(argv, kickoff)
+	}
 	argv := append([]string{c.Bin}, applierFlags(w, f)...)
 	if session != "" {
 		argv = append(argv, "--session-id", session)
@@ -105,8 +137,12 @@ func (c *Claude) run(ctx context.Context, t Turn, args []string, term io.Writer)
 }
 
 func (c *Claude) Headless(ctx context.Context, t Turn, f ApplierFiles, term io.Writer) (string, error) {
-	args := append(append([]string{}, printFlags...), applierFlags(t.Worker, f)...)
-	args = append(args, claudeTuning(t.Worker)...)
+	var args []string
+	if onProvider(t.Worker) {
+		args = append(append(append([]string{}, printFlags...), claudeTuning(t.Worker)...), providerApplierFlags(t.Worker, f)...)
+	} else {
+		args = append(append(append([]string{}, printFlags...), applierFlags(t.Worker, f)...), claudeTuning(t.Worker)...)
+	}
 	args = append(args, sessionArgs(&t)...)
 	_, session, err := c.run(ctx, t, args, term)
 	return session, err

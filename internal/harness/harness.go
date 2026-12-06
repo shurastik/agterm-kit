@@ -140,7 +140,8 @@ func (rt Runtime) stream(ctx context.Context, bin string, args []string, t Turn,
 	if environ == nil {
 		environ = os.Environ
 	}
-	err = rt.Exec(ctx, bin, args, t.Root, ChildEnv(environ()), strings.NewReader(t.Prompt), ew)
+	env := ProviderEnv(t.Worker).Apply(ChildEnv(environ()))
+	err = rt.Exec(ctx, bin, args, t.Root, env, strings.NewReader(t.Prompt), ew)
 	ew.flush()
 	return err
 }

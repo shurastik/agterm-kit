@@ -9,9 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shurastik/agterm-kit/assets"
 	"github.com/shurastik/agterm-kit/internal/apply"
+	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/rundir"
 )
+
+var nativeClaude = config.Worker{Harness: config.Claude, PermissionMode: "auto"}
 
 // hookRunDir makes an apply run directory at round `round` with rounds 1..round.
 func hookRunDir(t *testing.T, round int) string {
@@ -262,7 +266,7 @@ func TestApplyHookReadsAtMostOneMiB(t *testing.T) {
 }
 
 func TestApplierSettings(t *testing.T) {
-	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000")
+	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", nativeClaude)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,13 +298,223 @@ func TestApplierSettings(t *testing.T) {
 }
 
 func TestApplierSettingsQuotesAndRefuses(t *testing.T) {
-	b, err := applierSettings("/opt/it's/agk", "/r/it's/.agk/applies/20261105-100000")
+	b, err := applierSettings("/opt/it's/agk", "/r/it's/.agk/applies/20261105-100000", nativeClaude)
 	if err != nil || !strings.Contains(string(b), `'/opt/it'\\''s/agk' apply hook turn '/r/it'\\''s/.agk/applies/20261105-100000'`) {
 		t.Fatalf("quoting: %v\n%s", err, b)
 	}
 	for _, c := range [][2]string{{`/opt/a\b/agk`, "/r/run"}, {"/opt/agk", `/r/a\b/run`}, {"/opt/agk", "/r/a\nb/run"}, {"/opt/a\rb/agk", "/r/run"}} {
-		if _, err := applierSettings(c[0], c[1]); err == nil {
+		if _, err := applierSettings(c[0], c[1], nativeClaude); err == nil {
 			t.Fatalf("%q %q must be refused", c[0], c[1])
 		}
+	}
+}
+
+// nativeApplierSettingsGolden is what a native claude applier's settings were
+// before the provider work: they must stay byte-identical.
+const nativeApplierSettingsGolden = `{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/usr/local/bin/agk' apply hook stop '/r/.agk/applies/20261105-100000'"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/usr/local/bin/agk' apply hook stop '/r/.agk/applies/20261105-100000'"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/usr/local/bin/agk' apply hook turn '/r/.agk/applies/20261105-100000'"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git tag:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git rebase:*)",
+      "Bash(git checkout --:*)",
+      "Bash(git restore --source:*)",
+      "Bash(git filter-branch:*)",
+      "Bash(gh pr:*)",
+      "Bash(gh release:*)",
+      "Bash(bd:*)"
+    ]
+  }
+}
+`
+
+func TestApplierSettingsNativeIsByteIdentical(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", nativeClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != nativeApplierSettingsGolden {
+		t.Fatalf("native settings changed:\n%s", b)
+	}
+	// a claude applier with a different native model and effort is still native
+	b2, _ := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", config.Worker{Harness: config.Claude, Model: "sonnet", Effort: "high", PermissionMode: "acceptEdits"})
+	if string(b2) != nativeApplierSettingsGolden {
+		t.Fatalf("native settings changed with a model:\n%s", b2)
+	}
+}
+
+type ollamaSettings struct {
+	Permissions struct {
+		Deny []string `json:"deny"`
+	} `json:"permissions"`
+	Sandbox struct {
+		Enabled                  *bool `json:"enabled"`
+		FailIfUnavailable        *bool `json:"failIfUnavailable"`
+		AutoAllowBashIfSandboxed *bool `json:"autoAllowBashIfSandboxed"`
+		AllowUnsandboxedCommands *bool `json:"allowUnsandboxedCommands"`
+		Network                  struct {
+			AllowedDomains  []string `json:"allowedDomains"`
+			StrictAllowlist *bool    `json:"strictAllowlist"`
+		} `json:"network"`
+		Filesystem struct {
+			AllowWrite []string `json:"allowWrite"`
+		} `json:"filesystem"`
+	} `json:"sandbox"`
+	Hooks map[string][]hookEntry `json:"hooks"`
+}
+
+func ollamaApplier(domains ...string) config.Worker {
+	return config.Worker{Harness: config.Claude, Provider: config.Ollama, Model: "m", PermissionMode: "acceptEdits", SandboxDomains: domains}
+}
+
+func TestApplierSettingsOnOllamaCarryTheSandbox(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", ollamaApplier("goproxy.corp.example", "pypi.org", "goproxy.corp.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s ollamaSettings
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, b)
+	}
+	sb := s.Sandbox
+	isTrue := func(p *bool) bool { return p != nil && *p }
+	isFalse := func(p *bool) bool { return p != nil && !*p }
+	if !isTrue(sb.Enabled) || !isTrue(sb.FailIfUnavailable) || !isTrue(sb.AutoAllowBashIfSandboxed) || !isFalse(sb.AllowUnsandboxedCommands) || !isTrue(sb.Network.StrictAllowlist) {
+		t.Fatalf("sandbox = %+v", sb)
+	}
+	// the defaults first, then the config's, without duplicates
+	want := append(assets.DefaultSandboxDomains(), "goproxy.corp.example")
+	if !reflect.DeepEqual(sb.Network.AllowedDomains, want) {
+		t.Fatalf("allowedDomains =\n%q\nwant\n%q", sb.Network.AllowedDomains, want)
+	}
+	// the Go caches outside the repository are writable (manual check: without
+	// them `go test` fails on the build cache), and nothing else is
+	wantWrite := []string{"~/Library/Caches/go-build", "~/.cache/go-build", "~/go/pkg/mod"}
+	if !reflect.DeepEqual(sb.Filesystem.AllowWrite, wantWrite) {
+		t.Fatalf("filesystem.allowWrite = %q, want %q", sb.Filesystem.AllowWrite, wantWrite)
+	}
+	// agk's deny rules stay, WebFetch and WebSearch come after them
+	var base struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	json.Unmarshal(apply.ClaudeSettings(), &base)
+	wantDeny := append(append([]string{}, base.Permissions.Deny...), "WebFetch", "WebSearch")
+	if !reflect.DeepEqual(s.Permissions.Deny, wantDeny) {
+		t.Fatalf("deny = %q, want %q", s.Permissions.Deny, wantDeny)
+	}
+}
+
+func TestApplierSettingsOnOllamaWithoutExtraDomains(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/run", ollamaApplier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s ollamaSettings
+	json.Unmarshal(b, &s)
+	if !reflect.DeepEqual(s.Sandbox.Network.AllowedDomains, assets.DefaultSandboxDomains()) {
+		t.Fatalf("allowedDomains = %q", s.Sandbox.Network.AllowedDomains)
+	}
+}
+
+// the keys of the sandbox block are pinned: a renamed Claude Code key must show
+// up as a failing test, not as a silently unconfined applier
+func TestApplierSettingsSandboxShapeIsPinned(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/run", ollamaApplier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Sandbox map[string]any `json:"sandbox"`
+	}
+	json.Unmarshal(b, &raw)
+	net, _ := raw.Sandbox["network"].(map[string]any)
+	if len(raw.Sandbox) != 6 || len(net) != 2 {
+		t.Fatalf("sandbox = %v", raw.Sandbox)
+	}
+	for _, k := range []string{"enabled", "failIfUnavailable", "autoAllowBashIfSandboxed", "allowUnsandboxedCommands", "network", "filesystem"} {
+		if _, ok := raw.Sandbox[k]; !ok {
+			t.Errorf("sandbox lacks %s", k)
+		}
+	}
+}
+
+func TestApplierSettingsOnOllamaSetTheAgentStatus(t *testing.T) {
+	b, err := applierSettings("/usr/local/bin/agk", "/r/.agk/applies/20261105-100000", ollamaApplier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s ollamaSettings
+	json.Unmarshal(b, &s)
+	cmds := func(event string) (out []string) {
+		for _, e := range s.Hooks[event] {
+			for _, h := range e.Hooks {
+				out = append(out, h.Command)
+			}
+		}
+		return out
+	}
+	agk := "'/usr/local/bin/agk'"
+	run := "'/r/.agk/applies/20261105-100000'"
+	turn, stop := agk+" apply hook turn "+run, agk+" apply hook stop "+run
+	status := func(state string) string { return agk + " review hook " + state }
+	for event, want := range map[string][]string{
+		"UserPromptSubmit": {turn, status("active")},
+		"Stop":             {stop, status("completed")},
+		"StopFailure":      {stop, status("completed")},
+	} {
+		if got := cmds(event); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s hooks = %q, want %q", event, got, want)
+		}
+	}
+	n := s.Hooks["Notification"]
+	if len(n) != 1 || n[0].Matcher != "permission_prompt" || len(n[0].Hooks) != 1 || n[0].Hooks[0].Command != status("blocked") {
+		t.Fatalf("Notification hooks = %+v", n)
+	}
+}
+
+func TestApplierSettingsCodexOnOllamaHasNone(t *testing.T) {
+	// a codex applier has no settings at all (applierFiles skips it); the
+	// sandbox block is claude only
+	h := newHarness(t, false)
+	dir := t.TempDir()
+	f, err := h.env.applierFiles(dir, config.Worker{Harness: config.Codex, Provider: config.Ollama, Model: "m"})
+	if err != nil || f.Settings != "" || f.Rules != "" {
+		t.Fatalf("files = %+v, %v", f, err)
 	}
 }

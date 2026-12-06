@@ -93,3 +93,83 @@ func TestCheckRulePath(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckProviderArgsRefusesRerouting(t *testing.T) {
+	cases := []struct {
+		role, harness string
+		args          []string
+		named         string // what the error must name
+	}{
+		{config.Applier, config.Claude, []string{"--model", "x"}, "--model"},
+		{config.Reviewer, config.Claude, []string{"--model=x"}, "--model=x"},
+		{config.Applier, config.Claude, []string{"--settings", "/x/custom.json"}, "--settings"},
+		{config.Reviewer, config.Claude, []string{"--settings=/x.json"}, "--settings=/x.json"},
+		{config.Applier, config.Claude, []string{"--setting-sources", "user"}, "--setting-sources"},
+		{config.Reviewer, config.Claude, []string{"--bare"}, "--bare"},
+		{config.Applier, config.Claude, []string{"--permission-mode", "auto"}, "--permission-mode"},
+		{config.Applier, config.Claude, []string{"--permission-mode=bypassPermissions"}, "--permission-mode=bypassPermissions"},
+		{config.Applier, config.Claude, []string{"--dangerously-skip-permissions"}, "--dangerously-skip-permissions"},
+		{config.Applier, config.Claude, []string{"--allow-dangerously-skip-permissions"}, "--allow-dangerously-skip-permissions"},
+		{config.Applier, config.Claude, []string{"--add-dir", "/x"}, "--add-dir"},
+		{config.Applier, config.Codex, []string{"-m", "x"}, "-m"},
+		{config.Reviewer, config.Codex, []string{"-mx"}, "-mx"},
+		{config.Reviewer, config.Codex, []string{"--model", "x"}, "--model"},
+		{config.Reviewer, config.Codex, []string{"--model=x"}, "--model=x"},
+		{config.Applier, config.Codex, []string{"--oss"}, "--oss"},
+		{config.Applier, config.Codex, []string{"--local-provider", "lmstudio"}, "--local-provider"},
+		{config.Applier, config.Codex, []string{"--local-provider=lmstudio"}, "--local-provider=lmstudio"},
+		{config.Applier, config.Codex, []string{"-p", "x"}, "-p"},
+		{config.Applier, config.Codex, []string{"-px"}, "-px"},
+		{config.Reviewer, config.Codex, []string{"--profile", "x"}, "--profile"},
+		{config.Reviewer, config.Codex, []string{"--profile=x"}, "--profile=x"},
+		{config.Reviewer, config.Codex, []string{"-c", "model_provider=openai"}, "model_provider"},
+		{config.Reviewer, config.Codex, []string{"--config", "model_providers.x.base_url=\"u\""}, "model_providers.x.base_url"},
+		{config.Applier, config.Codex, []string{"--config=model_provider=openai"}, "model_provider"},
+		{config.Applier, config.Codex, []string{"-c=model_provider=openai"}, "model_provider"},
+		{config.Applier, config.Codex, []string{"-cmodel_provider=openai"}, "model_provider"},
+		{config.Applier, config.Codex, []string{"-c", " model_provider = \"x\""}, "model_provider"},
+	}
+	for _, c := range cases {
+		t.Run(c.role+" "+c.harness+" "+strings.Join(c.args, " "), func(t *testing.T) {
+			w := config.Worker{Harness: c.harness, Provider: config.Ollama, Model: "m", ExtraArgs: c.args}
+			err := CheckProviderArgs(c.role, w)
+			if err == nil || !strings.Contains(err.Error(), c.named) || !strings.Contains(err.Error(), c.role+".extra_args") {
+				t.Fatalf("err = %v, want it to name %q and %s.extra_args", err, c.named, c.role)
+			}
+		})
+	}
+}
+
+func TestCheckProviderArgsRoleSpecificFlags(t *testing.T) {
+	// the reviewer's claude has its own permissions flags guarded by CheckReviewerArgs;
+	// the provider guard lists them for the applier only
+	w := config.Worker{Harness: config.Claude, Provider: config.Ollama, Model: "m"}
+	for _, a := range []string{"--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--add-dir"} {
+		w.ExtraArgs = []string{a, "x"}
+		if err := CheckProviderArgs(config.Reviewer, w); err != nil {
+			t.Errorf("reviewer %s: %v", a, err)
+		}
+	}
+}
+
+func TestCheckProviderArgsNativeWorkerUnchanged(t *testing.T) {
+	for _, w := range []config.Worker{
+		{Harness: config.Claude, ExtraArgs: []string{"--settings", "/x/custom.json", "--model", "x", "--permission-mode", "auto"}},
+		{Harness: config.Codex, ExtraArgs: []string{"-c", "model_provider=openai", "--profile", "p", "-m", "x"}},
+	} {
+		if err := CheckProviderArgs(config.Applier, w); err != nil {
+			t.Errorf("%s: %v", w.Harness, err)
+		}
+	}
+}
+
+func TestCheckProviderArgsAllowsTuning(t *testing.T) {
+	for _, w := range []config.Worker{
+		{Harness: config.Claude, Provider: config.Ollama, Model: "m", ExtraArgs: []string{"--verbose", "--max-turns", "5", "--model-x"}},
+		{Harness: config.Codex, Provider: config.Ollama, Model: "m", ExtraArgs: []string{"-c", "model_reasoning_effort=high", "--full-auto"}},
+	} {
+		if err := CheckProviderArgs(config.Applier, w); err != nil {
+			t.Errorf("%s: %v", w.Harness, err)
+		}
+	}
+}

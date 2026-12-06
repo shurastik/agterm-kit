@@ -69,7 +69,7 @@ type applyStart struct {
 }
 
 const applyUsage = `Usage:
-  agk apply start <change> [--applier H[:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
+  agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
   agk apply wait <run-dir> [--timeout SECONDS]   SECONDS defaults to 3600
   agk apply send <run-dir> (<file> | --stdin) [--timeout SECONDS]   SECONDS defaults to 600
   agk apply close <run-dir>
@@ -114,7 +114,7 @@ func (e *Env) applierFiles(dir string, w config.Worker) (harness.ApplierFiles, e
 	if err != nil {
 		return harness.ApplierFiles{}, fmt.Errorf("locate agk binary: %v", err)
 	}
-	settings, err := applierSettings(exe, dir)
+	settings, err := applierSettings(exe, dir, w)
 	if err != nil {
 		return harness.ApplierFiles{}, err
 	}
@@ -128,12 +128,12 @@ func (e *Env) applierFiles(dir string, w config.Worker) (harness.ApplierFiles, e
 // inlineRules reports whether the harness takes the rules in the prompt.
 func inlineRules(w config.Worker) bool { return w.Harness != config.Claude }
 
-// ApplyStart implements `agk apply start <change> [--applier H[:M]]
+// ApplyStart implements `agk apply start <change> [--applier H[@P][:M]]
 // [--worktree | --no-worktree] [--no-pull]`.
 func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agk apply start", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
-	applier := fs.String("applier", "", "applier HARNESS[:MODEL] for this run")
+	applier := fs.String("applier", "", "applier HARNESS[@PROVIDER][:MODEL] for this run")
 	worktreeOn := fs.Bool("worktree", false, "implement in a git worktree of its own (overrides the config)")
 	worktreeOff := fs.Bool("no-worktree", false, "implement in the current checkout (overrides the config)")
 	noPull := fs.Bool("no-pull", false, "worktree mode: do not pull the base branch first")
@@ -143,7 +143,7 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 		return code
 	}
 	if len(pos) != 1 {
-		return e.errorf("usage: agk apply start <change> [--applier H[:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]")
+		return e.errorf("usage: agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]")
 	}
 	change := pos[0]
 	if !changeName.MatchString(change) {
@@ -171,6 +171,9 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	}
 	e.warnSame(cfg)
 	w := cfg.Applier
+	if err := e.checkProvider(ctx, config.Applier, w); err != nil {
+		return e.errorf("%v", err)
+	}
 	var wt *string
 	pulled := false
 	if w.Worktree {
@@ -187,7 +190,7 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	}
 	parent := e.session()
 	if parent != "" {
-		if _, err := e.envCommand(root); err != nil {
+		if _, err := e.envCommand(w, root); err != nil {
 			return e.errorf("%v", err)
 		}
 	}
@@ -226,7 +229,7 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 		}
 		return code
 	}
-	cmd, err := e.envCommand(driver.Interactive(w, root, files, st.Session, first)...)
+	cmd, err := e.envCommand(w, driver.Interactive(w, root, files, st.Session, first)...)
 	if err != nil {
 		return e.errorf("%v", err)
 	}

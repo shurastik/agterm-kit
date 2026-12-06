@@ -411,7 +411,8 @@ in git history. agk never pushes: pushing the base is yours.
 
 Which harness, model and options each worker runs with comes from, strongest first:
 
-1. the flags `--applier` and `--reviewer` (`agk apply start`, `agk review start`, `agk config`);
+1. the flags `--applier` and `--reviewer` (`agk apply start`, `agk review start`, `agk config`),
+   `HARNESS[@PROVIDER][:MODEL]`;
 2. `.agk.toml` in the repository root;
 3. `~/.config/agk/config.toml` (`$XDG_CONFIG_HOME/agk/config.toml` when `XDG_CONFIG_HOME` is an
    absolute path);
@@ -420,11 +421,13 @@ Which harness, model and options each worker runs with comes from, strongest fir
 ```toml
 [applier]
 harness = "claude"             # claude | codex
-model = "claude-sonnet-5-5"    # optional; the harness default otherwise
+provider = "ollama"            # optional; unset: the harness's own service (see "Local models")
+model = "claude-sonnet-5-5"    # optional; the harness default otherwise (required with a provider)
 effort = "high"                # optional
-permission_mode = "auto"       # claude applier only; default auto
+permission_mode = "auto"       # claude applier only; default auto (acceptEdits on Ollama)
 extra_args = ["--add-dir", "../shared"]
 worktree = false               # applier only; default false: implement in a git worktree
+sandbox_domains = []           # claude applier on Ollama only; extra hosts its sandbox may reach
 
 [reviewer]
 harness = "codex"
@@ -444,24 +447,135 @@ override it for one run). It defaults to `false`, so nothing changes until you s
 ```bash
 agk config
 agk config --reviewer claude:claude-opus-5-5
+agk config --applier claude@ollama:inkling-2-mini:26b-a5b-nvfp4
+```
+
+The last one prints (with nothing configured in files):
+
+```json
+{
+  "applier": {
+    "harness": "claude",
+    "provider": "ollama",
+    "model": "inkling-2-mini:26b-a5b-nvfp4",
+    "effort": "",
+    "extra_args": [],
+    "permission_mode": "acceptEdits",
+    "worktree": false,
+    "sandbox_domains": [],
+    "sources": {
+      "effort": "default",
+      "extra_args": "default",
+      "harness": "flag",
+      "model": "flag",
+      "permission_mode": "default",
+      "provider": "flag",
+      "sandbox_domains": "default",
+      "worktree": "default"
+    }
+  },
+  "reviewer": {
+    "harness": "codex",
+    "provider": "",
+    "model": "",
+    "effort": "",
+    "extra_args": [],
+    "sources": {
+      "effort": "default",
+      "extra_args": "default",
+      "harness": "default",
+      "model": "default",
+      "provider": "default"
+    }
+  }
+}
 ```
 
 Two things to know:
 
-- **Switching the harness drops the options of the other one.** A layer that sets `harness` to a
-  different harness than the one below it discards `model`, `effort` and `extra_args` set by the
-  lower layers (and `permission_mode` when the new harness is not a `claude` applier). Set
-  `harness` together with the options it should keep in the same layer. `worktree` is not tied to
-  a harness and survives the switch.
-- **`--applier` and `--reviewer` take `harness[:model]` and nothing else.** `--reviewer
+- **Switching the harness or the provider drops the options of the other one.** A layer that sets
+  `harness` or `provider` to a different value than the one below it discards `model`, `effort`,
+  `extra_args` and `sandbox_domains` set by the lower layers (and `permission_mode` when the new
+  worker is not a `claude` applier, or when it changes between Ollama and the harness's own
+  service, whose defaults differ). Set `harness` and `provider` together with the options they
+  should keep in the same layer. `worktree` is not tied to a worker and survives the switch.
+- **`--applier` and `--reviewer` take `harness[@provider][:model]` and nothing else.** `--reviewer
   codex:gpt-5.5` sets the harness and the model; effort, `extra_args` and `permission_mode` come
-  from a config file.
+  from a config file. The model is everything after the first `:`, so tags keep theirs:
+  `--applier claude@ollama:inkling-2-mini:26b-a5b-nvfp4`. A flag without `@provider` means the
+  harness's own service, so `--applier claude:sonnet` leaves a provider set in a file.
 - **The reviewer's `extra_args` cannot widen what it may do.** `agk review start` refuses ones that
   change its sandbox, approvals, permission mode, allowed tools, extra directories or settings
   (for example `--sandbox`, `-c sandbox_mode=…`, `--dangerously-skip-permissions`, `--add-dir`).
 
-`agk` warns on stderr when the applier and the reviewer are the same harness and model: such a
-review is not independent.
+`agk` warns on stderr when the applier and the reviewer are the same harness, provider and model, or
+the same model on the same provider behind two harnesses: such a review is not independent.
+
+### Local models (Ollama)
+
+`provider = "ollama"` (or `@ollama` in a role flag) runs a worker on a model served by
+[Ollama](https://ollama.com), for either role and either harness, without wiring any variable by
+hand:
+
+```toml
+[applier]
+harness = "claude"
+provider = "ollama"
+model = "inkling-2-mini:26b-a5b-nvfp4"   # required: Ollama has no default model
+```
+
+```bash
+agk apply start add-auth --applier claude@ollama:inkling-2-mini:26b-a5b-nvfp4
+agk review start --reviewer codex@ollama:qwen3.8:27b-mlx
+```
+
+- **Endpoint.** The caller's `OLLAMA_HOST` (a value without a scheme gets `http://`, one without a
+  port `:11434`, a trailing `/` is dropped), else `http://localhost:11434`. The run records it, so
+  every later round (`agk apply send`, `agk review send`) uses the same server whatever
+  `OLLAMA_HOST` is by then. A claude worker gets the Anthropic endpoint variables pointed at it
+  with every model alias mapped to `model`, and `--model`; a codex worker gets `--oss
+  --local-provider ollama` and `CODEX_OSS_BASE_URL`. No API key is set: cloud models run through
+  the local server after `ollama signin`. A claude worker on Ollama also runs without the variables
+  that select another Claude backend (`CLAUDE_CODE_USE_BEDROCK`, `…_VERTEX`, `…_FOUNDRY`,
+  `…_ANTHROPIC_AWS`, `…_ANTHROPIC_GOOGLE_CLOUD`, `…_MANTLE`, `…_GATEWAY` and
+  `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`) and without `ANTHROPIC_UNIX_SOCKET`, which would send its
+  requests over a unix socket instead of the endpoint, whatever your shell exports.
+- **Provider check.** Before it creates a run directory, worktree or companion, `agk apply start`
+  and `agk review start` ask the server for its models and exit 1 when it does not answer (naming
+  the endpoint) or does not have the model (naming `ollama pull <model>`). A model without a tag
+  counts as `:latest`. Later rounds do not check again.
+- **The claude applier is sandboxed, not in `auto` mode.** `auto` sends its safety classifier to
+  the same endpoint, which a local model cannot answer in time, so `permission_mode = "auto"` with
+  `provider = "ollama"` is an error. The default is `acceptEdits`, with Claude Code's Bash sandbox
+  switched on and no way out of it (the applier fails to start when the sandbox is unavailable),
+  agk's deny rules (no commit, push or history rewrite) and `WebFetch` and `WebSearch` denied. A
+  command can write only where the sandbox allows (the working directory, temporary files, and the
+  Go build and module caches `~/Library/Caches/go-build`, `~/.cache/go-build` and `~/go/pkg/mod`;
+  other tools' caches such as npm's are not writable) and reach only an allowlist of hosts;
+  anything else is denied without a permission prompt. The default hosts are
+  the package registries and source hosts in [`assets/sandbox-domains.txt`](assets/sandbox-domains.txt)
+  (Go, GitHub, npm and yarn, PyPI, crates.io); the applier's `sandbox_domains` adds to them, and
+  only applies to a claude applier on Ollama.
+- **Your Claude settings files are not loaded.** A claude worker on Ollama runs with
+  `--setting-sources ""`: the `env`, permissions, hooks and sandbox entries of your user, project
+  and local Claude settings cannot reroute it or widen its sandbox (only managed settings and
+  agk's own settings apply). The agterm status still works, because agk's settings carry the
+  status hooks.
+- **`extra_args` that reroute a provider worker are refused**, with an error naming the argument
+  and its key. For claude: `--model`, `--settings`, `--setting-sources`, `--bare` and, for the
+  applier, `--permission-mode`, `--dangerously-skip-permissions`,
+  `--allow-dangerously-skip-permissions` and `--add-dir`. For codex: `-m`, `--model`, `--oss`,
+  `--local-provider`, `-p`, `--profile` and `-c` keys starting with `model_provider`. A worker with
+  no provider keeps all of them.
+
+Things to know about local models:
+
+- Set `OLLAMA_CONTEXT_LENGTH` to 64k (`65536`) or more on the server: Ollama's default context is
+  too small for an agent session.
+- Local models are slower (a trivial turn can take a few minutes) and small ones may not follow the
+  round-report protocol; a round without a valid report ends as `needs-human`. `agk apply wait` and
+  `agk review wait` keep their timeouts.
+- `effort` is passed through unchanged; a non-Anthropic model may ignore it.
 
 ## Development
 

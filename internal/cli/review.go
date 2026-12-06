@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,10 +234,17 @@ type startResult struct {
 	Dir       string  `json:"dir"`
 }
 
-// envCommand quotes argv for the login shell, prefixed with the forwarded
-// environment.
-func (e *Env) envCommand(argv ...string) (string, error) {
+// envCommand quotes argv for the login shell, prefixed with `env`: the
+// variables of w's provider to remove (-u), the forwarded environment, and the
+// provider's variables, which come last so they win over the caller's values.
+// A worker with no provider and no forwarded variable gets no prefix.
+func (e *Env) envCommand(w config.Worker, argv ...string) (string, error) {
+	pe := harness.ProviderEnv(w)
 	var parts []string
+	for _, name := range pe.Unset {
+		parts = append(parts, "'-u'", "'"+name+"'")
+	}
+	pairs := slices.Clone(pe.Set)
 	for _, k := range forwardedEnv {
 		if v := e.Getenv(k); v != "" {
 			q, err := shellQuote(k + "=" + v)
@@ -245,6 +253,13 @@ func (e *Env) envCommand(argv ...string) (string, error) {
 			}
 			parts = append(parts, q)
 		}
+	}
+	for _, kv := range pairs {
+		q, err := shellQuote(kv)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, q)
 	}
 	if len(parts) > 0 {
 		parts = append([]string{"env"}, parts...)
@@ -259,14 +274,14 @@ func (e *Env) envCommand(argv ...string) (string, error) {
 	return strings.Join(parts, " "), nil
 }
 
-// ReviewStart implements `agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[:M]]`.
+// ReviewStart implements `agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[@P][:M]]`.
 func (e *Env) ReviewStart(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agk review start", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
 	base := fs.String("base", "main", "review changes since the merge base of this ref and HEAD")
 	change := fs.String("change", "", "review the planning artifacts of this OpenSpec change instead of a diff (excludes --base)")
 	forChange := fs.String("for", "", "name the OpenSpec change this diff review implements, for the companion's name (excludes --change)")
-	reviewer := fs.String("reviewer", "", "reviewer HARNESS[:MODEL] for this run")
+	reviewer := fs.String("reviewer", "", "reviewer HARNESS[@PROVIDER][:MODEL] for this run")
 	autopilot := fs.Bool("autopilot", false, "mark the run as started by the autopilot (🤖 companion name, purple icon, line refreshed by its waits)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -317,12 +332,16 @@ func (e *Env) ReviewStart(ctx context.Context, args []string) int {
 	if err := harness.CheckReviewerArgs(w.Harness, w.ExtraArgs); err != nil {
 		return e.errorf("%v", err)
 	}
+	if err := e.checkProvider(ctx, config.Reviewer, w); err != nil {
+		return e.errorf("%v", err)
+	}
 	parent := e.session()
 	if parent != "" {
 		// Refuse unquotable paths before leaving a run dir behind. The run dir
-		// lives under the root, so checking the root covers it; the claude
-		// hooks run the agk binary through the shell too.
-		if _, err := e.envCommand(root); err != nil {
+		// lives under the root, so checking the root covers it, and so does the
+		// provider's environment; the claude hooks run the agk binary through the
+		// shell too.
+		if _, err := e.envCommand(w, root); err != nil {
 			return e.errorf("%v", err)
 		}
 		if w.Harness == config.Claude {
@@ -395,7 +414,7 @@ func (e *Env) startInteractive(ctx context.Context, parent, dir string, sc round
 		return e.errorf("record reviewer: %v", err)
 	}
 	first := kickoff(filepath.Join(rundir.RoundDir(dir, 1), "prompt.md"))
-	cmd, err := e.envCommand(driver.InteractiveReviewer(w, root, out, files, state.Session, first)...)
+	cmd, err := e.envCommand(w, driver.InteractiveReviewer(w, root, out, files, state.Session, first)...)
 	if err != nil {
 		return e.errorf("%v", err)
 	}

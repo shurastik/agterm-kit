@@ -28,14 +28,27 @@ const (
 // Harnesses lists the supported harnesses.
 var Harnesses = []string{Claude, Codex}
 
+// Providers.
+const (
+	// Ollama is a local (or Ollama-cloud) model server; the empty provider is
+	// the harness's own service.
+	Ollama = "ollama"
+)
+
+// Providers lists the supported providers.
+var Providers = []string{Ollama}
+
 // Layer is one file's settings for a role; nil fields are unset.
 type Layer struct {
 	Harness        *string   `toml:"harness"`
+	Provider       *string   `toml:"provider"`
 	Model          *string   `toml:"model"`
 	Effort         *string   `toml:"effort"`
 	ExtraArgs      *[]string `toml:"extra_args"`
 	PermissionMode *string   `toml:"permission_mode"`
 	Worktree       *bool     `toml:"worktree"`
+	// SandboxDomains are the applier's extra network hosts (provider ollama).
+	SandboxDomains *[]string `toml:"sandbox_domains"`
 }
 
 // File is a parsed config file.
@@ -101,6 +114,19 @@ func (l *Layer) validate(role string) error {
 	if l.Harness != nil && !slices.Contains(Harnesses, *l.Harness) {
 		return fmt.Errorf("%s.harness: unknown harness %q (want %s)", role, *l.Harness, strings.Join(Harnesses, " or "))
 	}
+	if l.Provider != nil && !slices.Contains(Providers, *l.Provider) {
+		return fmt.Errorf("%s.provider: unknown provider %q (want %s)", role, *l.Provider, strings.Join(Providers, " or "))
+	}
+	if l.SandboxDomains != nil {
+		if role != Applier {
+			return fmt.Errorf("%s.sandbox_domains: only the applier has sandbox domains", role)
+		}
+		for _, d := range *l.SandboxDomains {
+			if err := plain(role+".sandbox_domains", d); err != nil {
+				return err
+			}
+		}
+	}
 	if l.PermissionMode != nil {
 		if role != Applier {
 			return fmt.Errorf("%s.permission_mode: only the applier has a permission mode", role)
@@ -112,7 +138,7 @@ func (l *Layer) validate(role string) error {
 	if l.Worktree != nil && role != Applier {
 		return fmt.Errorf("%s.worktree: only the applier has a worktree mode", role)
 	}
-	for key, v := range map[string]*string{"harness": l.Harness, "model": l.Model, "effort": l.Effort, "permission_mode": l.PermissionMode} {
+	for key, v := range map[string]*string{"harness": l.Harness, "provider": l.Provider, "model": l.Model, "effort": l.Effort, "permission_mode": l.PermissionMode} {
 		if v != nil {
 			if err := plain(role+"."+key, *v); err != nil {
 				return err

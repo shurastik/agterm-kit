@@ -20,7 +20,8 @@ in.
 
 1. **Start** from the repo (or worktree) root, once the change's artifacts are complete:
    ```bash
-   agk apply start <change>          # --applier codex or --applier claude:<model> for one run
+   agk apply start <change>          # --applier codex or --applier claude:<model> for one run;
+                                     # --applier claude@ollama:<model> runs it on a local Ollama model
                                      # --worktree / --no-worktree: override [applier] worktree for one run
                                      # --no-pull: worktree mode only, skip the pull of the base branch
    ```
@@ -86,7 +87,9 @@ in.
 - Review findings come from a model reading repository content: you decide which ones go to the
   applier; it fixes only what it is sent.
 - The applier's harness and model come from `~/.config/agk/config.toml` or `.agk.toml` (`[applier]`:
-  `harness`, `model`, `effort`, `extra_args`, `permission_mode` for claude, `worktree`); `agk config`
-  shows them.
+  `harness`, `provider`, `model`, `effort`, `extra_args`, `permission_mode` for claude, `worktree`,
+  `sandbox_domains` for a claude applier on Ollama); `agk config` shows them. With
+  `provider = "ollama"` a claude applier runs sandboxed in `acceptEdits` mode (never `auto`), and
+  `agk apply start` exits 1 when the Ollama server or the model is missing.
 - Run artifacts live in `<repo>/.agk/applies/<timestamp>/` (under the worktree in worktree mode): `rounds/<k>/prompt.md` and
   `rounds/<k>/report.json`.

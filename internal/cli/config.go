@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/shurastik/agterm-kit/internal/config"
+	"github.com/shurastik/agterm-kit/internal/harness"
 )
 
 // repoRoot is the repository root of the working directory, or "" outside one.
@@ -33,7 +34,23 @@ func (e *Env) resolveConfig(root string, flags config.Flags) (config.Resolved, e
 			return config.Resolved{}, err
 		}
 	}
-	return config.Resolve([]*config.File{user, repo}, flags)
+	r, err := config.Resolve([]*config.File{user, repo}, flags)
+	if err != nil {
+		return config.Resolved{}, err
+	}
+	for _, role := range []string{config.Applier, config.Reviewer} {
+		w := &r.Applier
+		if role == config.Reviewer {
+			w = &r.Reviewer
+		}
+		if err := harness.CheckProviderArgs(role, *w); err != nil {
+			return config.Resolved{}, err
+		}
+		if w.Provider == config.Ollama {
+			w.Endpoint = config.OllamaEndpoint(e.Getenv("OLLAMA_HOST"))
+		}
+	}
+	return r, nil
 }
 
 // warnSame warns when the reviewer would review its own kind of work.
@@ -42,6 +59,9 @@ func (e *Env) warnSame(r config.Resolved) {
 		return
 	}
 	who := r.Applier.Harness
+	if r.Applier.Provider != "" {
+		who += "@" + r.Applier.Provider
+	}
 	if r.Applier.Model != "" {
 		who += " " + r.Applier.Model
 	}
@@ -50,16 +70,18 @@ func (e *Env) warnSame(r config.Resolved) {
 
 type shownWorker struct {
 	Harness        string            `json:"harness"`
+	Provider       string            `json:"provider"`
 	Model          string            `json:"model"`
 	Effort         string            `json:"effort"`
 	ExtraArgs      []string          `json:"extra_args"`
 	PermissionMode *string           `json:"permission_mode,omitempty"`
 	Worktree       *bool             `json:"worktree,omitempty"`
+	SandboxDomains *[]string         `json:"sandbox_domains,omitempty"`
 	Sources        map[string]string `json:"sources"`
 }
 
 func show(w config.Worker, src map[string]string) shownWorker {
-	s := shownWorker{Harness: w.Harness, Model: w.Model, Effort: w.Effort, ExtraArgs: w.ExtraArgs, Sources: src}
+	s := shownWorker{Harness: w.Harness, Provider: w.Provider, Model: w.Model, Effort: w.Effort, ExtraArgs: w.ExtraArgs, Sources: src}
 	if s.ExtraArgs == nil {
 		s.ExtraArgs = []string{}
 	}
@@ -71,16 +93,23 @@ func show(w config.Worker, src map[string]string) shownWorker {
 		wt := w.Worktree
 		s.Worktree = &wt
 	}
+	if _, ok := src["sandbox_domains"]; ok {
+		d := w.SandboxDomains
+		if d == nil {
+			d = []string{}
+		}
+		s.SandboxDomains = &d
+	}
 	return s
 }
 
-// Config implements `agk config [--applier H[:M]] [--reviewer H[:M]]`.
+// Config implements `agk config [--applier H[@P][:M]] [--reviewer H[@P][:M]]`.
 func (e *Env) Config(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agk config", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
 	var flags config.Flags
-	fs.StringVar(&flags.Applier, "applier", "", "applier HARNESS[:MODEL] for this run")
-	fs.StringVar(&flags.Reviewer, "reviewer", "", "reviewer HARNESS[:MODEL] for this run")
+	fs.StringVar(&flags.Applier, "applier", "", "applier HARNESS[@PROVIDER][:MODEL] for this run")
+	fs.StringVar(&flags.Reviewer, "reviewer", "", "reviewer HARNESS[@PROVIDER][:MODEL] for this run")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK

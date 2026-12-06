@@ -67,6 +67,14 @@ func TestLoadInvalid(t *testing.T) {
 		"empty harness":        {"[reviewer]\nharness = \"\"\n", "reviewer.harness"},
 		"worktree on reviewer": {"[reviewer]\nworktree = true\n", "reviewer.worktree"},
 		"worktree wrong type":  {"[applier]\nworktree = \"yes\"\n", "applier.worktree"},
+		"unknown provider":     {"[reviewer]\nprovider = \"lmstudio\"\n", "reviewer.provider"},
+		"empty provider":       {"[applier]\nprovider = \"\"\n", "applier.provider"},
+		"provider wrong type":  {"[applier]\nprovider = 5\n", "applier.provider"},
+		"domains on reviewer":  {"[reviewer]\nsandbox_domains = [\"x.example\"]\n", "reviewer.sandbox_domains"},
+		"domains wrong type":   {"[applier]\nsandbox_domains = \"x.example\"\n", "applier.sandbox_domains"},
+		"domains not strings":  {"[applier]\nsandbox_domains = [1]\n", "applier.sandbox_domains"},
+		"domain backslash":     {"[applier]\nsandbox_domains = [\"a\\\\b\"]\n", "applier.sandbox_domains"},
+		"domain line break":    {"[applier]\nsandbox_domains = [\"a\\nb\"]\n", "applier.sandbox_domains"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -97,5 +105,27 @@ func TestLoadWorktree(t *testing.T) {
 	// worktree is valid for a codex applier too (unlike permission_mode)
 	if _, err := LoadFile(writeFile(t, "[applier]\nharness = \"codex\"\nworktree = false\n")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadProvider(t *testing.T) {
+	f, err := LoadFile(writeFile(t, "[applier]\nprovider = \"ollama\"\nmodel = \"m\"\nsandbox_domains = [\"x.example\", \"y.example\"]\n\n[reviewer]\nprovider = \"ollama\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.Roles[Applier]
+	if a.Provider == nil || *a.Provider != "ollama" || a.SandboxDomains == nil || strings.Join(*a.SandboxDomains, " ") != "x.example y.example" {
+		t.Fatalf("applier = %+v", a)
+	}
+	if r := f.Roles[Reviewer]; r.Provider == nil || *r.Provider != "ollama" {
+		t.Fatalf("reviewer = %+v", r)
+	}
+}
+
+func TestLoadUnknownProviderNamesAccepted(t *testing.T) {
+	p := writeFile(t, "[reviewer]\nprovider = \"lmstudio\"\n")
+	_, err := LoadFile(p)
+	if err == nil || !strings.Contains(err.Error(), "ollama") || !strings.Contains(err.Error(), "reviewer.provider") || !strings.Contains(err.Error(), p) {
+		t.Fatalf("err = %v", err)
 	}
 }

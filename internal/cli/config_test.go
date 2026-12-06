@@ -25,6 +25,8 @@ func repoWith(t *testing.T, h *tenv, agkToml string) string {
 
 type shownRole struct {
 	Harness        string            `json:"harness"`
+	Provider       *string           `json:"provider"`
+	SandboxDomains *[]string         `json:"sandbox_domains"`
 	Model          string            `json:"model"`
 	Effort         string            `json:"effort"`
 	ExtraArgs      []string          `json:"extra_args"`
@@ -57,6 +59,96 @@ func TestConfigDefaults(t *testing.T) {
 	}
 	if h.err.Len() != 0 {
 		t.Fatalf("stderr = %q", h.err)
+	}
+	// "No configuration at all": no provider, empty sandbox_domains, source default
+	if a.Provider == nil || *a.Provider != "" || r.Provider == nil || *r.Provider != "" ||
+		a.Sources["provider"] != "default" || r.Sources["provider"] != "default" {
+		t.Fatalf("provider: applier %+v reviewer %+v", a, r)
+	}
+	if a.SandboxDomains == nil || len(*a.SandboxDomains) != 0 || a.Sources["sandbox_domains"] != "default" || r.SandboxDomains != nil {
+		t.Fatalf("sandbox_domains: applier %+v reviewer %+v", a, r)
+	}
+	if !strings.Contains(h.out.String(), `"sandbox_domains": []`) {
+		t.Fatalf("sandbox_domains must print as []: %s", h.out)
+	}
+}
+
+func TestConfigProviderSourceShown(t *testing.T) {
+	h := newHarness(t, false)
+	root := repoWith(t, h, "[reviewer]\nprovider = \"ollama\"\nmodel = \"qwen3.8:27b-mlx\"\n")
+	r := showConfig(t, h)["reviewer"]
+	src := filepath.Join(root, ".agk.toml")
+	if r.Provider == nil || *r.Provider != "ollama" || r.Model != "qwen3.8:27b-mlx" || r.Sources["provider"] != src || r.Sources["model"] != src {
+		t.Fatalf("reviewer = %+v", r)
+	}
+}
+
+func TestConfigProviderFlag(t *testing.T) {
+	h := newHarness(t, false)
+	a := showConfig(t, h, "--applier", "claude@ollama:inkling-2-mini:26b-a5b-nvfp4")["applier"]
+	if a.Provider == nil || *a.Provider != "ollama" || a.Model != "inkling-2-mini:26b-a5b-nvfp4" ||
+		a.PermissionMode == nil || *a.PermissionMode != "acceptEdits" ||
+		a.Sources["provider"] != "flag" || a.Sources["model"] != "flag" || a.Sources["permission_mode"] != "default" {
+		t.Fatalf("applier = %+v", a)
+	}
+}
+
+func TestConfigProviderErrors(t *testing.T) {
+	cases := map[string]struct{ toml, want string }{
+		"unknown provider":  {"[reviewer]\nprovider = \"lmstudio\"\n", "reviewer.provider"},
+		"no model":          {"[applier]\nprovider = \"ollama\"\n", "applier.model"},
+		"auto on ollama":    {"[applier]\nprovider = \"ollama\"\nmodel = \"m\"\npermission_mode = \"auto\"\n", "applier.permission_mode"},
+		"domains on codex":  {"[applier]\nharness = \"codex\"\nprovider = \"ollama\"\nmodel = \"m\"\nsandbox_domains = [\"x.example\"]\n", "applier.sandbox_domains"},
+		"settings override": {"[applier]\nprovider = \"ollama\"\nmodel = \"m\"\nextra_args = [\"--settings\", \"/x/custom.json\"]\n", "--settings"},
+		"auto extra arg":    {"[applier]\nprovider = \"ollama\"\nmodel = \"m\"\nextra_args = [\"--permission-mode\", \"auto\"]\n", "--permission-mode"},
+		"codex provider":    {"[reviewer]\nprovider = \"ollama\"\nmodel = \"m\"\nextra_args = [\"-c\", \"model_provider=openai\"]\n", "model_provider"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, false)
+			repoWith(t, h, tc.toml)
+			if code := h.env.Config(context.Background(), nil); code != 1 {
+				t.Fatalf("exit %d", code)
+			}
+			if !strings.Contains(h.err.String(), tc.want) || h.out.Len() != 0 {
+				t.Fatalf("stderr %q stdout %q", h.err, h.out)
+			}
+		})
+	}
+	// the argument guard names the key
+	h := newHarness(t, false)
+	repoWith(t, h, "[applier]\nprovider = \"ollama\"\nmodel = \"m\"\nextra_args = [\"--settings\", \"/x/custom.json\"]\n")
+	h.env.Config(context.Background(), nil)
+	if !strings.Contains(h.err.String(), "applier.extra_args") {
+		t.Fatalf("stderr = %q", h.err)
+	}
+}
+
+func TestConfigNativeWorkerArgumentsUnchanged(t *testing.T) {
+	h := newHarness(t, false)
+	repoWith(t, h, "[applier]\nextra_args = [\"--settings\", \"/x/custom.json\"]\n")
+	showConfig(t, h)
+}
+
+func TestConfigMalformedProviderFlags(t *testing.T) {
+	for _, f := range []string{"gemini", "claude:", "claude@:m", "claude@lmstudio:m"} {
+		h := newHarness(t, false)
+		if code := h.env.Config(context.Background(), []string{"--applier", f}); code != 1 || !strings.Contains(h.err.String(), "--applier") || !strings.Contains(h.err.String(), "ollama") {
+			t.Errorf("%q: exit %d, %q", f, code, h.err)
+		}
+	}
+}
+
+func TestConfigSameModelBehindTwoHarnessesWarns(t *testing.T) {
+	h := newHarness(t, false)
+	showConfig(t, h, "--applier", "claude@ollama:inkling-2-mini", "--reviewer", "codex@ollama:inkling-2-mini")
+	if !strings.Contains(h.err.String(), "not independent") {
+		t.Fatalf("stderr = %q", h.err)
+	}
+	h = newHarness(t, false)
+	showConfig(t, h, "--applier", "claude@ollama:inkling-2-mini")
+	if strings.Contains(h.err.String(), "not independent") {
+		t.Fatalf("different providers must not warn: %q", h.err)
 	}
 }
 

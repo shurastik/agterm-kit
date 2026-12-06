@@ -129,9 +129,10 @@ for the next round in the same reviewer session, `agk review close <dir>` at the
 ## Choosing the reviewer
 
 The reviewer is `codex` unless configured otherwise:
-- one run: `agk review start --reviewer claude` or `--reviewer codex:gpt-5.5`;
+- one run: `agk review start --reviewer claude` or `--reviewer codex:gpt-5.5`, or on a local Ollama
+  model `--reviewer codex@ollama:<model>` (`HARNESS[@PROVIDER][:MODEL]`);
 - per user: `~/.config/agk/config.toml`, per repository: `.agk.toml`, both with a `[reviewer]`
-  table (`harness`, `model`, `effort`, `extra_args`).
+  table (`harness`, `provider`, `model`, `effort`, `extra_args`).
 
 `agk config` prints what will be used and where each value comes from. A run keeps the reviewer it
 started with; config changes apply to the next `agk review start`.

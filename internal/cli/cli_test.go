@@ -84,6 +84,11 @@ type tenv struct {
 	out, err *bytes.Buffer
 	vars     map[string]string
 	wt       *fakeWorktree
+	// ProviderModels fake: the models the server lists, the error it answers
+	// with, and the endpoints it was asked.
+	models     []string
+	modelsErr  error
+	modelCalls []string
 }
 
 func newHarness(t *testing.T, inAgterm bool) *tenv {
@@ -99,6 +104,7 @@ func newHarness(t *testing.T, inAgterm bool) *tenv {
 		err:     &bytes.Buffer{},
 		vars:    map[string]string{},
 		wt:      newFakeWorktree(""),
+		models:  []string{"inkling-2-mini:latest", "inkling-2-mini:26b-a5b-nvfp4", "qwen3.8:27b-mlx", "m:latest"},
 	}
 	if inAgterm {
 		h.vars["AGTERM_ENABLED"] = "1"
@@ -115,6 +121,10 @@ func newHarness(t *testing.T, inAgterm bool) *tenv {
 				return d, nil
 			}
 			return nil, errors.New("no driver " + name)
+		},
+		ProviderModels: func(_ context.Context, endpoint string) ([]string, error) {
+			h.modelCalls = append(h.modelCalls, endpoint)
+			return h.models, h.modelsErr
 		},
 		Now:          func() time.Time { return time.Date(2026, 11, 5, 10, 0, 0, 0, time.Local) },
 		Executable:   func() (string, error) { return "/usr/local/bin/agk", nil },

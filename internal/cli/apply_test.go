@@ -71,7 +71,7 @@ func TestApplyStartClaude(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, rulesFile)); string(b) != apply.Rules() {
 		t.Fatal("rules file missing")
 	}
-	wantSettings, err := applierSettings("/usr/local/bin/agk", dir)
+	wantSettings, err := applierSettings("/usr/local/bin/agk", dir, config.Worker{Harness: "claude", PermissionMode: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}

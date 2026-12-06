@@ -1,7 +1,10 @@
 // Package assets holds files embedded into the agk binary.
 package assets
 
-import _ "embed"
+import (
+	_ "embed"
+	"strings"
+)
 
 // ReviewSchema is the JSON schema codex output must follow (copied from the
 // codex Claude Code plugin's review-output.schema.json).
@@ -47,6 +50,24 @@ var FixPrompt string
 //
 //go:embed claude-applier-settings.json
 var ClaudeApplierSettings []byte
+
+// SandboxDomains is the default network allowlist of a sandboxed claude
+// applier on a provider, one host per line; blank lines and # comments are
+// ignored.
+//
+//go:embed sandbox-domains.txt
+var SandboxDomains string
+
+// DefaultSandboxDomains is SandboxDomains as a list.
+func DefaultSandboxDomains() []string {
+	var out []string
+	for _, l := range strings.Split(SandboxDomains, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 // PlanReviewPrompt is the text/template for the review of an OpenSpec
 // change's planning artifacts (`agk review start --change`).

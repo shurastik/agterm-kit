@@ -1,0 +1,28 @@
+# Network hosts a sandboxed claude applier on a provider (ollama) may reach by
+# default, one per line; blank lines and # comments are ignored. The applier's
+# `sandbox_domains` config key adds to this list. Everything else is denied
+# without a permission prompt.
+
+# Go: module proxy, checksum database and the storage behind them
+proxy.golang.org
+sum.golang.org
+storage.googleapis.com
+
+# GitHub: git over https, archives, releases and raw files
+github.com
+codeload.github.com
+objects.githubusercontent.com
+raw.githubusercontent.com
+
+# npm and yarn
+registry.npmjs.org
+registry.yarnpkg.com
+
+# Python
+pypi.org
+files.pythonhosted.org
+
+# Rust
+crates.io
+index.crates.io
+static.crates.io

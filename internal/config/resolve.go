@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,16 +10,24 @@ import (
 
 // Worker is the resolved configuration of one role.
 type Worker struct {
-	Harness        string   `json:"harness"`
+	Harness string `json:"harness"`
+	// Provider is "" (the harness's own service) or "ollama".
+	Provider       string   `json:"provider,omitempty"`
 	Model          string   `json:"model,omitempty"`
 	Effort         string   `json:"effort,omitempty"`
 	ExtraArgs      []string `json:"extra_args,omitempty"`
 	PermissionMode string   `json:"permission_mode,omitempty"`
 	// Worktree is the applier's worktree mode; always false for the reviewer.
 	Worktree bool `json:"worktree"`
+	// SandboxDomains are the applier's extra network hosts; only a claude
+	// applier on ollama has them.
+	SandboxDomains []string `json:"sandbox_domains,omitempty"`
+	// Endpoint is the provider's resolved endpoint, pinned when a run starts;
+	// empty for a worker with no provider and in old run directories.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
-// Flags are the raw role flags, HARNESS[:MODEL]; empty when not given.
+// Flags are the raw role flags, HARNESS[@PROVIDER][:MODEL]; empty when not given.
 type Flags struct {
 	Applier, Reviewer string
 	// Worktree is --worktree (true) or --no-worktree (false) for the applier;
@@ -42,6 +51,44 @@ const (
 // DefaultPermissionMode is a claude applier's permission mode unless configured.
 const DefaultPermissionMode = "auto"
 
+// OllamaPermissionMode is the default permission mode of a claude applier on
+// ollama: its auto mode sends the safety classifier to the same endpoint, which
+// does not work behind a local model.
+const OllamaPermissionMode = "acceptEdits"
+
+// DefaultOllamaEndpoint is the endpoint when OLLAMA_HOST is unset.
+const DefaultOllamaEndpoint = "http://localhost:11434"
+
+const defaultOllamaPort = "11434"
+
+// OllamaEndpoint normalizes an OLLAMA_HOST value into an endpoint URL: no
+// value is the local default, a value without a scheme gets http://, one
+// without a port :11434, and trailing slashes are dropped.
+func OllamaEndpoint(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return DefaultOllamaEndpoint
+	}
+	scheme := "http://"
+	if i := strings.Index(host, "://"); i > 0 {
+		scheme, host = host[:i+3], host[i+3:]
+	}
+	host = strings.TrimRight(host, "/")
+	hostport, rest := host, ""
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		hostport, rest = host[:i], host[i:]
+	}
+	if _, _, err := net.SplitHostPort(hostport); err != nil {
+		hostport += ":" + defaultOllamaPort
+	}
+	return scheme + hostport + rest
+}
+
+// ClaudeApplierOnOllama reports whether w is the sandboxed claude applier.
+func ClaudeApplierOnOllama(role string, w Worker) bool {
+	return role == Applier && w.Harness == Claude && w.Provider == Ollama
+}
+
 func defaults(role string) Worker {
 	if role == Applier {
 		return Worker{Harness: Claude, PermissionMode: DefaultPermissionMode}
@@ -58,11 +105,12 @@ type state struct {
 
 func newState(role string) *state {
 	s := &state{role: role, w: defaults(role), src: map[string]string{}}
-	for _, k := range []string{"harness", "model", "effort", "extra_args"} {
+	for _, k := range []string{"harness", "provider", "model", "effort", "extra_args"} {
 		s.src[k] = SourceDefault
 	}
 	if role == Applier {
 		s.src["worktree"] = SourceDefault
+		s.src["sandbox_domains"] = SourceDefault
 	}
 	s.fixPermission()
 	return s
@@ -73,6 +121,9 @@ func (s *state) fixPermission() {
 	if s.role == Applier && s.w.Harness == Claude {
 		if _, ok := s.src["permission_mode"]; !ok {
 			s.w.PermissionMode = DefaultPermissionMode
+			if s.w.Provider == Ollama {
+				s.w.PermissionMode = OllamaPermissionMode
+			}
 			s.src["permission_mode"] = SourceDefault
 		}
 		return
@@ -81,22 +132,42 @@ func (s *state) fixPermission() {
 	delete(s.src, "permission_mode")
 }
 
-// setHarness switches harness; options set for another harness are dropped.
-func (s *state) setHarness(h, source string) {
-	if h != s.w.Harness {
-		s.w = Worker{Harness: h, Worktree: s.w.Worktree}
-		for _, k := range []string{"model", "effort", "extra_args"} {
-			s.src[k] = SourceDefault
-		}
-		delete(s.src, "permission_mode")
+// switchTo changes the worker identity, (harness, provider); options set for
+// another identity are dropped, the worktree mode is kept.
+func (s *state) switchTo(h, provider string) {
+	if h == s.w.Harness && provider == s.w.Provider {
+		return
 	}
+	s.w = Worker{Harness: h, Provider: provider, Worktree: s.w.Worktree}
+	for _, k := range []string{"model", "effort", "extra_args"} {
+		s.src[k] = SourceDefault
+	}
+	if s.role == Applier {
+		s.src["sandbox_domains"] = SourceDefault
+	}
+	delete(s.src, "permission_mode")
+}
+
+// setHarness switches harness, keeping the provider.
+func (s *state) setHarness(h, source string) {
+	s.switchTo(h, s.w.Provider)
 	s.src["harness"] = source
+	s.fixPermission()
+}
+
+// setProvider switches provider, keeping the harness.
+func (s *state) setProvider(p, source string) {
+	s.switchTo(s.w.Harness, p)
+	s.src["provider"] = source
 	s.fixPermission()
 }
 
 func (s *state) apply(l *Layer, source string) error {
 	if l.Harness != nil {
 		s.setHarness(*l.Harness, source)
+	}
+	if l.Provider != nil {
+		s.setProvider(*l.Provider, source)
 	}
 	if l.Model != nil {
 		s.w.Model, s.src["model"] = *l.Model, source
@@ -112,6 +183,12 @@ func (s *state) apply(l *Layer, source string) error {
 			return fmt.Errorf("%s: %s.worktree: only the applier has a worktree mode", source, s.role)
 		}
 		s.w.Worktree, s.src["worktree"] = *l.Worktree, source
+	}
+	if l.SandboxDomains != nil {
+		if s.role != Applier {
+			return fmt.Errorf("%s: %s.sandbox_domains: only the applier has sandbox domains", source, s.role)
+		}
+		s.w.SandboxDomains, s.src["sandbox_domains"] = slices.Clone(*l.SandboxDomains), source
 	}
 	if l.PermissionMode != nil {
 		if s.role != Applier || s.w.Harness != Claude {
@@ -141,17 +218,22 @@ func Resolve(files []*File, flags Flags) (Resolved, error) {
 			flag = flags.Reviewer
 		}
 		if flag != "" {
-			h, m, err := ParseFlag("--"+role, flag)
+			h, p, m, err := ParseFlag("--"+role, flag)
 			if err != nil {
 				return Resolved{}, err
 			}
-			s.setHarness(h, SourceFlag)
+			s.switchTo(h, p)
+			s.src["harness"], s.src["provider"] = SourceFlag, SourceFlag
+			s.fixPermission()
 			if m != "" {
 				s.w.Model, s.src["model"] = m, SourceFlag
 			}
 		}
 		if role == Applier && flags.Worktree != nil {
 			s.w.Worktree, s.src["worktree"] = *flags.Worktree, SourceFlag
+		}
+		if err := s.check(); err != nil {
+			return Resolved{}, err
 		}
 		out.Sources[role] = s.src
 		if role == Applier {
@@ -163,14 +245,37 @@ func Resolve(files []*File, flags Flags) (Resolved, error) {
 	return out, nil
 }
 
-// ParseFlag splits a role flag value HARNESS[:MODEL].
-func ParseFlag(name, v string) (harness, model string, err error) {
-	h, m, hasModel := strings.Cut(v, ":")
-	bad := func(why string) (string, string, error) {
-		return "", "", fmt.Errorf("%s %q: %s; want HARNESS[:MODEL] with HARNESS %s", name, v, why, strings.Join(Harnesses, " or "))
+// check validates the resolved role: what a single layer cannot know.
+func (s *state) check() error {
+	w := s.w
+	if w.Provider != "" && w.Model == "" {
+		return fmt.Errorf("%s: %s.model: provider %q needs a model, none is set", s.src["provider"], s.role, w.Provider)
+	}
+	if ClaudeApplierOnOllama(s.role, w) && w.PermissionMode == "auto" {
+		return fmt.Errorf("%s: %s.permission_mode: \"auto\" does not work with provider %q (its safety classifier is sent to the same endpoint); use acceptEdits or another mode",
+			s.src["permission_mode"], s.role, w.Provider)
+	}
+	if src := s.src["sandbox_domains"]; s.role == Applier && src != SourceDefault && !ClaudeApplierOnOllama(s.role, w) {
+		return fmt.Errorf("%s: %s.sandbox_domains: only a claude applier on provider %q has a sandbox", src, s.role, Ollama)
+	}
+	return nil
+}
+
+// ParseFlag splits a role flag value HARNESS[@PROVIDER][:MODEL]: the model is
+// everything after the first ':' (tags keep their colons), the provider the
+// text between '@' and that ':'. A flag without @PROVIDER names no provider.
+func ParseFlag(name, v string) (harness, provider, model string, err error) {
+	head, m, hasModel := strings.Cut(v, ":")
+	h, p, hasProvider := strings.Cut(head, "@")
+	bad := func(why string) (string, string, string, error) {
+		return "", "", "", fmt.Errorf("%s %q: %s; want HARNESS[@PROVIDER][:MODEL] with HARNESS %s and PROVIDER %s",
+			name, v, why, strings.Join(Harnesses, " or "), strings.Join(Providers, " or "))
 	}
 	if !slices.Contains(Harnesses, h) {
 		return bad("unknown harness")
+	}
+	if hasProvider && !slices.Contains(Providers, p) {
+		return bad("unknown provider")
 	}
 	if hasModel && m == "" {
 		return bad("empty model")
@@ -178,13 +283,18 @@ func ParseFlag(name, v string) (harness, model string, err error) {
 	if err := plain(name, m); err != nil {
 		return bad("model contains a backslash or line break")
 	}
-	return h, m, nil
+	return h, p, m, nil
 }
 
-// Same reports whether two workers are the same harness and model (an unset
-// model counts as the same).
+// Same reports whether two workers are the same model: the same harness,
+// provider and model (an unset model counts as the same), or the same provider
+// other than none with the same model whatever the harness, since the model,
+// not the agent around it, decides how independent a review is.
 func Same(a, b Worker) bool {
-	return a.Harness == b.Harness && a.Model == b.Model
+	if a.Provider != "" && a.Provider == b.Provider && a.Model == b.Model {
+		return true
+	}
+	return a.Harness == b.Harness && a.Provider == b.Provider && a.Model == b.Model
 }
 
 // UserFile is $XDG_CONFIG_HOME/agk/config.toml (absolute XDG only), else

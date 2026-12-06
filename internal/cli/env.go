@@ -41,6 +41,9 @@ type Env struct {
 	// ApplyState reports an OpenSpec change's apply state (ready, blocked,
 	// all_done) and the CLI's message.
 	ApplyState func(ctx context.Context, root, change string) (state, message string, err error)
+	// ProviderModels lists the models the provider server at endpoint serves;
+	// an error means the server did not answer.
+	ProviderModels func(ctx context.Context, endpoint string) ([]string, error)
 	// Worktree runs the git steps of worktree mode.
 	Worktree     Worktrees
 	NewSessionID func() string
@@ -77,20 +80,21 @@ func NewEnv() (*Env, error) {
 		Driver: func(name string) (harness.Driver, error) {
 			return harness.New(name, harness.DefaultRuntime())
 		},
-		Collect:      review.Collect,
-		IsAncestor:   review.IsAncestor,
-		CollectPlan:  review.CollectPlan,
-		RepoRoot:     review.RepoRoot,
-		ApplyState:   apply.OpenSpecState,
-		Worktree:     worktree.Git{},
-		NewSessionID: harness.NewSessionID,
-		Now:          time.Now,
-		Executable:   os.Executable,
-		Cwd:          cwd,
-		Home:         home,
-		LookPath:     exec.LookPath,
-		GitConfig:    setup.GlobalGitConfig,
-		IsExec:       isExecutable,
+		ProviderModels: ollamaModels,
+		Collect:        review.Collect,
+		IsAncestor:     review.IsAncestor,
+		CollectPlan:    review.CollectPlan,
+		RepoRoot:       review.RepoRoot,
+		ApplyState:     apply.OpenSpecState,
+		Worktree:       worktree.Git{},
+		NewSessionID:   harness.NewSessionID,
+		Now:            time.Now,
+		Executable:     os.Executable,
+		Cwd:            cwd,
+		Home:           home,
+		LookPath:       exec.LookPath,
+		GitConfig:      setup.GlobalGitConfig,
+		IsExec:         isExecutable,
 	}, nil
 }
 

@@ -8,7 +8,7 @@ import (
 const usage = `agk - agterm workflow kit
 
 Usage:
-  agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[:M]] [--autopilot]
+  agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[@P][:M]] [--autopilot]
                                   Review changes since the merge base of REF (default main) in a
                                   <harness>-review companion, an interactive reviewer session you can
                                   talk to; prints {"companion","dir","started"}.
@@ -31,7 +31,7 @@ Usage:
                                   current round's fingerprint; prints {"fresh":true|false,"round":K}.
                                   A diff review only; an empty scope is not fresh.
   agk review close <run-dir>      Close the reviewer companion (undo restores it).
-  agk apply start <change> [--applier H[:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
+  agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
                                   Start the applier for an OpenSpec change in a <harness>-apply
                                   companion (interactive, autonomous); prints
                                   {"companion","dir","started","worktree","pulled"}. Outside agterm
@@ -67,9 +67,10 @@ Usage:
                                   pull, no rebase), closes the companions of the worktree's runs,
                                   removes the worktree, deletes the branch; prints
                                   {"change","base","head","closed"}. A rerun finishes what is left.
-  agk config [--applier H[:M]] [--reviewer H[:M]]
-                                  Print the resolved worker configuration (harness, model, effort,
-                                  extra args, permission mode) and where each value comes from:
+  agk config [--applier H[@P][:M]] [--reviewer H[@P][:M]]
+                                  Print the resolved worker configuration (harness, provider, model,
+                                  effort, extra args, permission mode, sandbox domains) and where
+                                  each value comes from:
                                   flag, .agk.toml in the repo root, ~/.config/agk/config.toml
                                   ($XDG_CONFIG_HOME/agk/config.toml), or default.
   agk setup [--skills-dir DIR] [--dry-run]
@@ -81,7 +82,7 @@ Exit codes: 0 ok, 1 error (2 and 3 are reserved).
 `
 
 const reviewUsage = `Usage:
-  agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[:M]] [--autopilot]   REF defaults to main
+  agk review start [--base REF [--for NAME] | --change NAME] [--reviewer H[@P][:M]] [--autopilot]   REF defaults to main
   agk review wait <run-dir> [--timeout SECONDS]   SECONDS defaults to 1800
   agk review send <run-dir> [--note FILE] [--timeout SECONDS]   SECONDS defaults to 600
   agk review fresh <run-dir>

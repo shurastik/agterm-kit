@@ -6,10 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/shurastik/agterm-kit/assets"
 	"github.com/shurastik/agterm-kit/internal/apply"
+	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/fsx"
 	"github.com/shurastik/agterm-kit/internal/rundir"
 )
@@ -24,11 +27,14 @@ const (
 )
 
 // applierSettings is the settings layer of a claude applier: the deny rules of
-// the asset plus the hooks that record the turn state. Claude merges hook
-// arrays across settings sources, so the user's agterm status hooks keep
-// running. exe and dir are quoted for the shell; a path with a backslash or a
-// line break is refused.
-func applierSettings(exe, dir string) ([]byte, error) {
+// the asset plus the hooks that record the turn state. A native applier keeps
+// the user's agterm status hooks (claude merges hook arrays across settings
+// sources). A worker on a provider runs with --setting-sources "", which drops
+// them, so its settings carry the reviewer's agent-status hooks instead, plus
+// the Bash sandbox with a strict network allowlist and the web tools denied.
+// exe and dir are quoted for the shell; a path with a backslash or a line break
+// is refused.
+func applierSettings(exe, dir string, w config.Worker) ([]byte, error) {
 	qe, err := shellQuote(exe)
 	if err != nil {
 		return nil, err
@@ -41,21 +47,74 @@ func applierSettings(exe, dir string) ([]byte, error) {
 	if err := json.Unmarshal(apply.ClaudeSettings(), &s); err != nil {
 		return nil, err
 	}
-	hook := func(event string) []hookEntry {
-		return []hookEntry{{Hooks: []hookCommand{{Type: "command", Command: qe + " apply hook " + event + " " + qd}}}}
+	hook := func(event string) hookEntry {
+		return hookEntry{Hooks: []hookCommand{{Type: "command", Command: qe + " apply hook " + event + " " + qd}}}
 	}
-	s["hooks"] = map[string][]hookEntry{
-		"UserPromptSubmit": hook(hookTurn),
-		"Stop":             hook(hookStop),
+	hooks := map[string][]hookEntry{
+		"UserPromptSubmit": {hook(hookTurn)},
+		"Stop":             {hook(hookStop)},
 		// A final API error (rate limit, authentication) ends the turn with
 		// StopFailure instead of Stop: without it the state would stay running.
-		"StopFailure": hook(hookStop),
+		"StopFailure": {hook(hookStop)},
 	}
+	if w.Provider != "" {
+		status := func(state string) hookEntry {
+			return hookEntry{Hooks: []hookCommand{{Type: "command", Command: qe + " review hook " + state}}}
+		}
+		hooks["UserPromptSubmit"] = append(hooks["UserPromptSubmit"], status("active"))
+		hooks["Stop"] = append(hooks["Stop"], status("completed"))
+		hooks["StopFailure"] = append(hooks["StopFailure"], status("completed"))
+		blocked := status("blocked")
+		blocked.Matcher = "permission_prompt"
+		hooks["Notification"] = []hookEntry{blocked}
+		sandboxed(s, w)
+	}
+	s["hooks"] = hooks
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	return append(b, '\n'), nil
+}
+
+// sandboxWriteDirs are the directories outside the repository the sandbox lets
+// a command write to: the Go build and module caches. Without them `go test`
+// fails on the build cache (checked against Claude Code 2.1.337); everything
+// else outside the working directory stays read-only.
+var sandboxWriteDirs = []string{"~/Library/Caches/go-build", "~/.cache/go-build", "~/go/pkg/mod"}
+
+// sandboxed adds the sandbox of a claude applier on a provider to its settings
+// s: the Bash sandbox must start (failIfUnavailable) and has no way out
+// (allowUnsandboxedCommands false), sandboxed commands run without a prompt,
+// and the network is the default allowlist plus the worker's sandbox_domains,
+// strictly: a host outside it is denied without a permission prompt, and the Go
+// caches are writable (sandboxWriteDirs). WebFetch
+// and WebSearch are outside the sandbox, so they are denied.
+func sandboxed(s map[string]any, w config.Worker) {
+	var domains []string
+	for _, d := range append(assets.DefaultSandboxDomains(), w.SandboxDomains...) {
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
+		}
+	}
+	s["sandbox"] = map[string]any{
+		"enabled":                  true,
+		"failIfUnavailable":        true,
+		"autoAllowBashIfSandboxed": true,
+		"allowUnsandboxedCommands": false,
+		"network": map[string]any{
+			"allowedDomains":  domains,
+			"strictAllowlist": true,
+		},
+		"filesystem": map[string]any{"allowWrite": slices.Clone(sandboxWriteDirs)},
+	}
+	perms, _ := s["permissions"].(map[string]any)
+	if perms == nil {
+		perms = map[string]any{}
+		s["permissions"] = perms
+	}
+	deny, _ := perms["deny"].([]any)
+	perms["deny"] = append(deny, "WebFetch", "WebSearch")
 }
 
 // ApplyHook implements the hidden `agk apply hook <turn|stop> <run-dir>`: it

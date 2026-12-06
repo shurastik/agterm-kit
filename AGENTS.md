@@ -62,7 +62,7 @@ documented for users in [README.md](README.md); do not duplicate them here. Dev 
 The commands, for an agent driving `agk` (`agk --help` has the flags):
 
 ```bash
-agk apply start <change> [--applier H[:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
+agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
                                              # applier companion; prints {"companion","dir","started","worktree","pulled"};
                                              # worktree mode ([applier] worktree = true): pull the base --ff-only
                                              # (--no-pull skips), commit the plan, run in .worktrees/<change>
@@ -71,7 +71,7 @@ agk apply wait <dir>                         # {"status":"done|blocked|needs-hum
                                              # work in flight is a pause: running + "reason":"background"
 agk apply send <dir> (<file>|--stdin)        # next round with findings/notes once the turn is over
 agk apply close <dir>
-agk review start [--base main [--for <change>] | --change <change>] [--reviewer H[:M]] [--autopilot]
+agk review start [--base main [--for <change>] | --change <change>] [--reviewer H[@P][:M]] [--autopilot]
                                              # reviewer companion; prints {"companion","dir","started"}
                                              # (inline: {"companion":null,"dir"});
                                              # --change reviews an OpenSpec change's plan, not a diff
@@ -120,8 +120,8 @@ decisions and stops before `/agk-archive`).
 |------|---------|
 | `cmd/agk/` | CLI entry point and subcommands |
 | `internal/agterm/` | `Ctl` interface over `agtermctl` (exec + `--json`: companions, status, info, wait, type, text) and a fake for tests |
-| `internal/config/` | Worker configuration: TOML layers, flags, resolution with per-key sources |
-| `internal/harness/` | `Driver` per harness (claude, codex): interactive applier and reviewer argv, headless applier turn, structured inline review turn; reviewer `extra_args` guard; event-stream rendering; `RunStreaming` |
+| `internal/config/` | Worker configuration: TOML layers, flags (`HARNESS[@PROVIDER][:MODEL]`), resolution with per-key sources; worker identity is (harness, provider); `provider` (`ollama`), `sandbox_domains`, the Ollama endpoint normalization |
+| `internal/harness/` | `Driver` per harness (claude, codex): interactive applier and reviewer argv, headless applier turn, structured inline review turn; reviewer `extra_args` guard; provider layer (`ProviderEnv`: variables to set and remove, codex `--oss` flags; `CheckProviderArgs`); event-stream rendering; `RunStreaming` |
 | `internal/worktree/` | Real-git operations of worktree mode (`Git`): locate the main checkout and `.worktrees/<change>`, pull `--ff-only`, plan commit through a pathspec, `worktree add` with `branch.<change>.agkBase`, status, archived-on-branch, rebase with abort, ff-only merge, remove, `branch -d`; tested on temporary repositories with a bare `origin` |
 | `internal/rundir/` | `.agk/<kind>/<run>/` directories: numbering, rounds, `worker.json` |
 | `internal/apply/` | Applier prompts and rules, round report validation, wait decision, openspec state |

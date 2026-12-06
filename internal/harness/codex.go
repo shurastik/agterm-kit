@@ -22,7 +22,8 @@ func NewCodex(rt Runtime) *Codex { return &Codex{Bin: "codex", rt: rt} }
 
 func (c *Codex) Name() string { return config.Codex }
 
-// tuning is the model, effort and extra arguments of w.
+// codexTuning is the model, effort and extra arguments of w, then the
+// provider flags.
 func codexTuning(w config.Worker) []string {
 	var args []string
 	if w.Model != "" {
@@ -31,7 +32,8 @@ func codexTuning(w config.Worker) []string {
 	if w.Effort != "" {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", w.Effort))
 	}
-	return append(args, w.ExtraArgs...)
+	args = append(args, w.ExtraArgs...)
+	return append(args, codexProviderFlags(w)...)
 }
 
 // codexNoPasteBurst turns off codex's paste-burst detection. agtermctl types a

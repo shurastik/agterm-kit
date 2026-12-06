@@ -92,7 +92,7 @@ At the end of every round the applier SHALL be instructed to write `rounds/<k>/r
 - **THEN** `rounds/1/report.json` has `status` `blocked`, `artifact` `tasks` and a `problem` naming both readings
 
 ### Requirement: Claude applier turn state
-A claude applier SHALL have hooks in its settings that record its turn state in the run's `turn.json` with the round the turn belongs to: on a turn start, `running` with round k when the prompt is round k's kickoff line, else with the round already recorded (none: nothing); on a turn end, `stopped` with that round and the number of background tasks in flight and of scheduled wakeups. The hooks SHALL NOT set the agent status, print anything or fail the turn.
+A claude applier SHALL have hooks in its settings that record its turn state in the run's `turn.json` with the round the turn belongs to: on a turn start, `running` with round k when the prompt is round k's kickoff line, else with the round already recorded (none: nothing); on a turn end, `stopped` with that round and the number of background tasks in flight and of scheduled wakeups; on a turn that ended on an API error (Claude Code's `StopFailure` hook), `stopped` with that round, nothing in flight, and the time of the failure, which tells one failure from the next. The hooks SHALL NOT set the agent status, print anything or fail the turn.
 
 #### Scenario: Turn ends with a background shell in flight
 - **GIVEN** a claude applier in round 1 runs a test suite as a background shell and ends its turn
@@ -128,6 +128,21 @@ A claude applier SHALL have hooks in its settings that record its turn state in 
 - **WHEN** the user types a question into the companion and a turn starts
 - **THEN** `turn.json` records round 2, `running`
 
+#### Scenario: Turn ends on an API error
+- **GIVEN** `turn.json` records round 3, `running`
+- **WHEN** the model endpoint fails and the turn ends through the `StopFailure` hook
+- **THEN** `turn.json` records round 3, `stopped`, 0 background tasks, 0 wakeups, and the failure's time
+
+#### Scenario: Second failure has its own time
+- **GIVEN** `turn.json` records round 3, `stopped`, failed at T1
+- **WHEN** a turn of round 3 starts and fails again
+- **THEN** `turn.json` records round 3, `stopped`, failed at a time T2 different from T1
+
+#### Scenario: Next turn clears the failure
+- **GIVEN** `turn.json` records round 3, `stopped` and failed
+- **WHEN** a turn of round 3 starts
+- **THEN** `turn.json` records round 3, `running`, not failed
+
 #### Scenario: Turn end without a recorded start
 - **GIVEN** the run has no `turn.json`
 - **WHEN** a `Stop` hook runs
@@ -151,7 +166,7 @@ A claude applier SHALL have hooks in its settings that record its turn state in 
 ### Requirement: Wait for the applier
 `agk apply wait <run-dir> [--timeout SECONDS]` (default 3600) SHALL print one JSON object with `status` and `round` and exit 0. The status SHALL be `done` or `blocked` from a valid report of the current round (with the report's fields), `needs-human` when the turn ended without a valid report or the agent asks for permission, `cancelled` when the companion is gone, or `running` on timeout. It SHALL NOT close the companion.
 
-For a run whose applier records its turn state, only a turn state of the current round counts; one of an earlier round counts as missing. A recorded turn state of the current round SHALL count as the round having started. A turn that ended with background tasks in flight or a scheduled wakeup SHALL count as a pause, not as the end of the round: `agk apply wait` SHALL keep waiting until the report appears, the applier resumes and ends a turn, a permission prompt opens, the companion is gone or the timeout passes. A timeout during a pause SHALL print `running` with `reason` `background` and `background` set to the number of tasks and wakeups in flight. While the recorded turn state is `running`, a `completed` or `idle` status SHALL NOT end the wait. A turn state that is still missing after the round started and the status shows the turn over SHALL be waited for up to 30 seconds and then treated as a turn that ended with nothing in flight. Before printing `no-report`, the wait SHALL check the companion once more: gone gives `cancelled`, a permission prompt gives `permission`. Runs without recorded turn state SHALL keep deciding from the agent status alone.
+For a run whose applier records its turn state, only a turn state of the current round counts; one of an earlier round counts as missing. A recorded turn state of the current round SHALL count as the round having started. A turn that ended with background tasks in flight or a scheduled wakeup SHALL count as a pause, not as the end of the round: `agk apply wait` SHALL keep waiting until the report appears, the applier resumes and ends a turn, a permission prompt opens, the companion is gone or the timeout passes. A timeout during a pause SHALL print `running` with `reason` `background` and `background` set to the number of tasks and wakeups in flight. While the recorded turn state is `running`, a `completed` or `idle` status SHALL NOT end the wait. A turn state that is still missing after the round started and the status shows the turn over SHALL be waited for up to 30 seconds and then treated as a turn that ended with nothing in flight. Before printing `no-report`, the wait SHALL check the companion once more: gone gives `cancelled`, a permission prompt gives `permission`. Runs without recorded turn state SHALL keep deciding from the agent status alone. A turn of the current round recorded as failed SHALL NOT print `no-report`: the wait SHALL retry it (see Retry of a turn that ended on an API error).
 
 #### Scenario: Round finished
 - **GIVEN** the applier of run dir D wrote a valid `done` report for round 1
@@ -217,6 +232,11 @@ For a run whose applier records its turn state, only a turn state of the current
 - **GIVEN** a codex applier, or a claude run started by an agk without turn-state hooks
 - **WHEN** its turn ends without a report
 - **THEN** `agk apply wait D` prints `needs-human` with `reason` `no-report` at once
+
+#### Scenario: Turn failed on an API error
+- **GIVEN** round 2 has no report and `turn.json` records round 2, `stopped` and failed
+- **WHEN** `agk apply wait D` sees it
+- **THEN** it does not print `no-report`, and retries the turn
 
 #### Scenario: Garbage report
 - **GIVEN** `rounds/1/report.json` is not a JSON object with a valid `status`
@@ -386,3 +406,142 @@ Before typing a follow-up round into a codex applier whose status does not show 
 - **GIVEN** apply run D with a claude applier whose round 1 has `report.json`, whose status stays `active`, and whose screen does not change
 - **WHEN** the agent runs `agk apply send D notes.md --timeout 30`
 - **THEN** nothing is typed, no new round is recorded and the command exits 1 saying the applier is busy
+
+### Requirement: Retry of a turn that ended on an API error
+When the current round k of a claude run with turn-state hooks has no report and its turn state records round k, `stopped`, failed, `agk apply wait` SHALL retry the turn: it SHALL wait a pause, then, once the applier's turn is over and no permission prompt is open, type round k's kickoff line (`Read <run dir>/rounds/<k>/prompt.md and follow it.`) into the companion followed by Enter, and keep waiting on round k. The pause SHALL be 1 minute before the first retry of the round and double before each next one, up to 30 minutes. Each pause SHALL be measured from the time of the failure it answers. A failure SHALL be retried at most once: a failed turn state of a failure already retried SHALL NOT be retried again, however late the wait that sees it starts. A round SHALL get at most 8 retries; the count and the failure last retried SHALL be kept in the round's directory, so a later `agk apply wait` continues the schedule instead of restarting it. A report of round k, or a turn state other than that failure, SHALL cancel a pending retry, after the pause and again right before the line is typed; the wait then decides as usual. When the start of a retry turn is not confirmed by the agent status, the files SHALL decide first: a report of round k gives its outcome, and a turn state other than the retried failure (running, stopped, or a new failure) proves the start and the wait goes on; only without such evidence, and with no permission prompt open and the companion present, SHALL the wait print `needs-human` with `reason` `api-error`. When the round's turn fails again after its last retry, the wait SHALL print `needs-human` with `reason` `api-error`. A timeout during a pause SHALL print `running` with `reason` `retry` and `retries` set to the retries done so far. A companion that is gone SHALL give `cancelled`; a permission prompt SHALL give `needs-human` with `reason` `permission`. Every retry SHALL be noted on stderr with its number and the pause, never with model text.
+
+#### Scenario: Endpoint back after one retry
+- **GIVEN** round 3 of run D has no report and `turn.json` records round 3, `stopped`, failed, and no retry was made in round 3
+- **WHEN** `agk apply wait D` runs, the endpoint answers again, and the applier later writes a valid `done` report
+- **THEN** about 1 minute after the failure the companion receives the line `Read D/rounds/3/prompt.md and follow it.` followed by Enter, stderr notes retry 1, and the wait prints `status` `done`
+
+#### Scenario: Pauses double
+- **GIVEN** round 3's turn fails again after each retry
+- **WHEN** `agk apply wait D` keeps retrying
+- **THEN** the pauses before retries 1 to 8 are 1, 2, 4, 8, 16, 30, 30 and 30 minutes
+
+#### Scenario: Retries used up
+- **GIVEN** round 3 had 8 retries and the turn after the 8th also ended failed
+- **WHEN** `agk apply wait D` sees it
+- **THEN** it prints `{"status":"needs-human","round":3,"reason":"api-error"}` and types nothing
+
+#### Scenario: Timeout during a pause
+- **GIVEN** round 3 had 2 retries and its turn failed again
+- **WHEN** `agk apply wait D --timeout 60` runs
+- **THEN** it prints `{"status":"running","round":3,"reason":"retry","retries":2}` and types nothing
+
+#### Scenario: Next wait continues the schedule
+- **GIVEN** a wait of round 3 timed out during the pause before retry 3
+- **WHEN** `agk apply wait D` runs again
+- **THEN** retry 3 is typed 4 minutes after the last failure, not 1 minute after the new wait started
+
+#### Scenario: Second failure seen only by a later wait
+- **GIVEN** round 3's first failure at T1 was retried, the retry turn failed at T2 while no wait was running
+- **WHEN** `agk apply wait D` starts after T2
+- **THEN** it treats T2 as a new failure and types retry 2 two minutes after T2
+
+#### Scenario: Failure already retried
+- **GIVEN** retry 1 answered the failure at T1 and `turn.json` still records round 3, `stopped`, failed at T1
+- **WHEN** `agk apply wait D` runs again
+- **THEN** it types nothing for that failure
+
+#### Scenario: User resumed the applier during the pause, round done
+- **GIVEN** round 3's turn failed and the wait is in the pause before retry 1
+- **WHEN** the user types into the companion, the applier works and writes a valid `done` report before the pause ends
+- **THEN** no kickoff line is typed and the wait prints `status` `done`
+
+#### Scenario: User resumed the applier during the pause, turn still running
+- **GIVEN** round 3's turn failed and the wait is in the pause before retry 1
+- **WHEN** the user's answer starts a turn of round 3 that is still running when the pause ends
+- **THEN** no kickoff line is typed and the wait follows the running turn
+
+#### Scenario: Retry line not confirmed
+- **GIVEN** the wait typed retry 1 for round 3, the applier does not report `active`, even after the Enter retry, and `turn.json` still records the failure retry 1 answered, with no report
+- **WHEN** the start confirmation gives up
+- **THEN** the wait prints `{"status":"needs-human","round":3,"reason":"api-error"}`
+
+#### Scenario: Retry failed again before active was seen
+- **GIVEN** the wait typed retry 1 for round 3, the retry turn started and failed again at T2 before any `active` status was observed
+- **WHEN** the start confirmation gives up
+- **THEN** the wait does not print `api-error`; it treats T2 as a new failure and types retry 2 two minutes after T2
+
+#### Scenario: Report written before active was seen
+- **GIVEN** the wait typed retry 1 for round 3 and the applier wrote a valid `done` report before any `active` status was observed
+- **WHEN** the start confirmation gives up
+- **THEN** the wait prints `status` `done`
+
+#### Scenario: Retry blocked by a permission prompt
+- **GIVEN** round 3's turn failed and a permission prompt opens in the companion during the pause
+- **WHEN** the pause ends
+- **THEN** nothing is typed and the wait prints `needs-human` with `reason` `permission`
+
+#### Scenario: Codex applier
+- **GIVEN** a codex applier, which records no turn state
+- **WHEN** its turn ends without a report
+- **THEN** `agk apply wait D` prints `needs-human` with `reason` `no-report` as before and retries nothing
+
+### Requirement: Recorded turn end counts as the turn being over
+For a run whose applier records its turn state, the wait for the applier's turn to be over before a line is typed into it (by `agk apply send` and by a retry of `agk apply wait`) SHALL also end when `turn.json` records the turn of the applier's latest round `stopped` with nothing in flight, failed or not, even while the agent status still shows `active`. A permission prompt (status `blocked`) SHALL still refuse the line, and a gone companion SHALL still give its error. A status that was already `active` when the line was typed SHALL NOT confirm its start: the start of a line typed into such a run SHALL then be confirmed only by a turn state of the new turn (for `agk apply send`, round k+1 recorded `running`; for a retry, a turn state other than the retried failure) or by the round's report, and without that evidence `agk apply send` SHALL print `"started": false` and a retry SHALL print `needs-human` with `reason` `api-error`.
+
+#### Scenario: Native applier after an API error
+- **GIVEN** a claude applier with no provider whose round 1 turn ended on an API error: `turn.json` records round 1, `stopped`, failed, and the agent status stays `active` because the user's status hooks do not run on `StopFailure`
+- **WHEN** the agent runs `agk apply send D notes.md`
+- **THEN** the line for round 2 is typed without waiting for the 600 s timeout, and the command does not exit with "busy"
+
+#### Scenario: Status lags behind a normal stop
+- **GIVEN** `turn.json` records round 2, `stopped` with nothing in flight and the status still shows `active`
+- **WHEN** a retry or `agk apply send` waits for the turn to be over
+- **THEN** the wait ends on the recorded stop
+
+#### Scenario: Line typed but not submitted while the status lags
+- **GIVEN** `turn.json` records round 1, `stopped`, the status stays `active` throughout, and the line typed by `agk apply send D notes.md` sits unsent in the input box
+- **WHEN** the start confirmation runs and `turn.json` does not change
+- **THEN** stdout is `{"round":2,"started":false}` with the stderr warning, not `"started": true`
+
+#### Scenario: Line submitted while the status lags
+- **GIVEN** `turn.json` records round 1, `stopped`, and the status stays `active` throughout
+- **WHEN** `agk apply send D notes.md` types the line and the kickoff hook records round 2, `running`
+- **THEN** stdout is `{"round":2,"started":true}`
+
+#### Scenario: Turn really running
+- **GIVEN** `turn.json` records round 2, `running` and the status shows `active`
+- **WHEN** the agent runs `agk apply send D notes.md --timeout 30`
+- **THEN** nothing is typed and the command exits 1 saying the applier is busy, as before
+
+### Requirement: Repeated wait on an unchanged outcome
+When `agk apply wait` prints `needs-human` for round k (any reason), it SHALL record in the round's directory the reason and what it decided on: the turn state it read, the agent status and, for `invalid-report`, the report. A later `agk apply wait` of round k that finds that same outcome still standing (no report or the same invalid report, the same turn state, and for `permission` the prompt still open) SHALL NOT print it at once: it SHALL wait until something changes (the report is written or rewritten, the turn state changes, the permission prompt closes, the companion is gone, or, for a run without turn state, the status turns `active` from the status the record saw) and then decide as usual. A status that was already `active` when the record was written SHALL NOT end the wait, and for a run with turn state the status alone SHALL NOT count as the applier working again. A permission prompt that opens while it waits SHALL give `needs-human` with `reason` `permission` at once, whatever the recorded reason. When the timeout passes, it SHALL decide again from the current state, which prints the same outcome when nothing changed. This SHALL hold for runs with and without recorded turn state. A wait that finds no such record, or a record of another round, SHALL decide at once as before.
+
+#### Scenario: Wait again on an open permission prompt
+- **GIVEN** `agk apply wait D` printed `needs-human` with `reason` `permission` for round 1, and the prompt is still open
+- **WHEN** the agent runs `agk apply wait D` again and the user answers the prompt two minutes later, after which the applier writes a valid `done` report
+- **THEN** the second wait does not return before the prompt is answered, and prints `status` `done`
+
+#### Scenario: Wait again on a question nobody answered
+- **GIVEN** `agk apply wait D` printed `needs-human` with `reason` `no-report` for round 2, and nothing changed since
+- **WHEN** the agent runs `agk apply wait D --timeout 60`
+- **THEN** it prints `{"status":"needs-human","round":2,"reason":"no-report"}` only after 60 seconds
+
+#### Scenario: User answered the question in the companion
+- **GIVEN** `agk apply wait D` printed `needs-human` with `reason` `no-report` for round 2
+- **WHEN** the user types an answer into the companion, a turn of round 2 starts, and the agent runs `agk apply wait D`
+- **THEN** the wait follows the new turn as usual
+
+#### Scenario: Run without turn state answered, then a new prompt
+- **GIVEN** a codex applier (no turn state); `agk apply wait D` printed `needs-human` with `reason` `no-report` for round 1
+- **WHEN** the agent runs `agk apply wait D` again, the user answers in the companion (status `active`), and the new turn opens a permission prompt (status `blocked`) without writing a report
+- **THEN** the second wait prints `needs-human` with `reason` `permission` as soon as the prompt opens
+
+#### Scenario: Lagging active after retries were used up
+- **GIVEN** a native claude run printed `needs-human` with `reason` `api-error` for round 3; `turn.json` still records that failure and the status stays `active`
+- **WHEN** the agent runs `agk apply wait D --timeout 60` and nothing changes
+- **THEN** it prints `{"status":"needs-human","round":3,"reason":"api-error"}` only after 60 seconds
+
+#### Scenario: Lagging active after a normal stop
+- **GIVEN** a hooked run printed `needs-human` with `reason` `no-report` for round 2; `turn.json` still records round 2, `stopped` with nothing in flight, and the status stays `active`
+- **WHEN** the agent runs `agk apply wait D --timeout 60` and nothing changes
+- **THEN** it prints `needs-human` with `reason` `no-report` only after 60 seconds
+
+#### Scenario: First wait decides at once
+- **GIVEN** round 2 has no record of a printed `needs-human`, no report, and its turn state records `stopped` with nothing in flight
+- **WHEN** the agent runs `agk apply wait D`
+- **THEN** it prints `needs-human` with `reason` `no-report` without waiting

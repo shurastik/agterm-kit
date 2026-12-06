@@ -1,0 +1,47 @@
+# Tasks
+
+Manual checks below run a real `claude -p` (headless) with the settings file agk writes, on the
+user's normal model (no Ollama needed: permissions and the sandbox are enforced by Claude Code on
+the client). Put the script and its output under `$TMPDIR`, never in the repository, and quote the
+relevant lines (`permissionDecision`, exit codes, token counts) in the round report.
+
+## 1. Provider applier settings: Bash allowed, loopback open
+
+- [x] 1.1 Test first in `internal/cli/apply_hook_test.go`: the settings of a claude applier on `ollama` carry `permissions.allow` `["Bash"]` and `sandbox.network.allowLocalBinding: true`, keep every deny rule and `allowUnsandboxedCommands: false`; a native applier's settings carry neither `allow` nor `allowLocalBinding`. See the tests fail, then change `sandboxed` until `go test ./internal/cli/` passes
+- [x] 1.2 Manual check: build `agk`, write the provider settings with it (an `agk apply start` dry path or a small Go test helper that prints `applierSettings` for an `ollama` worker), then run `claude -p --settings <file> --setting-sources ""` asking it to (a) run `sleep 1; echo bg-ok > $TMPDIR/bg.txt` with `run_in_background`, (b) run `git commit --allow-empty -m x` with `run_in_background`, (c) run `touch ~/agk-outside.txt`, (d) run `curl -sS https://example.com`, (e) start `node -e` listening on `127.0.0.1:0` and connect to it from a second `node -e` / `curl`. Expected: (a) runs without prompt, (b) denied, (c) fails, (d) denied, (e) both succeed. Read the decisions from the session JSONL under `~/.claude/projects/`
+- [x] 1.3 If 1.2 (e) fails on the connect only, add `localhost` and `127.0.0.1` to the provider applier's `allowedDomains` (test first in `apply_hook_test.go`), rerun 1.2 (e) and record which variant was needed in the report; otherwise record that `allowLocalBinding` alone was enough
+- [x] 1.4 README: in the provider applier's sandbox section, state that every Bash command runs without a prompt inside the sandbox (deny rules still apply), that loopback ports may be bound (and reached, per 1.3) from the start, and that loopback reaches other local services; verify with `grep -n allowLocalBinding\|loopback README.md`
+
+## 2. Provider applier starts without MCP servers and skills
+
+- [x] 2.1 Test first in `internal/harness/claude_test.go`: the interactive argv and the headless argv of a claude applier on `ollama` end their agk flags with `--strict-mcp-config` and `--disable-slash-commands`, after the user's `extra_args`; the native applier's argv has neither. See them fail, then extend `providerApplierFlags` until `go test ./internal/harness/` passes
+- [x] 2.2 Manual check: run `claude -p "reply ok" --output-format stream-json --verbose --setting-sources ""` once without and once with `--strict-mcp-config --disable-slash-commands`, and record the first request's input tokens of each (the `result` / `usage` event) in the report
+- [x] 2.3 README: list the two flags among the provider applier's fixed flags; verify with `grep -n strict-mcp-config README.md`
+
+## 3. Failed turn in the turn state
+
+- [x] 3.1 Test first in `internal/apply/turn_test.go`: `Turn` round-trips `failed_at` (RFC 3339 with nanoseconds, omitted when zero), `ParseTurn` accepts it and rejects an unparsable time; `Decide` with no report, status `completed` and a failed turn of round k does not return `no-report`. See them fail, then implement
+- [x] 3.2 Test first in `internal/cli/apply_hook_test.go`: the applier settings run `agk apply hook fail <run>` on `StopFailure` (and the status hook for a provider worker as before); `agk apply hook fail <run>` with a recorded round k writes `{"round":k,"state":"stopped","failed_at":"<injected clock time>"}`, a second failure of the same round gets a different `failed_at`, writes nothing without a recorded turn, and always exits 0 silently; a following `turn` event clears `failed_at`. Implement until `go test ./internal/...` passes
+
+## 4. Retry of a failed turn in `agk apply wait`
+
+- [x] 4.1 Test first in `internal/cli/apply_wait_hooked_test.go` with the fake `Ctl` and the injected clock: a failed turn of round 3 with no report and no retry types `Read <run>/rounds/3/prompt.md and follow it.` + Enter after 1 minute, notes `retry 1` on stderr, writes `rounds/3/retries.json` with `retries` 1 and `retried` set to that failure's `failed_at`, and then finishes with the later `done` report. See it fail, then implement the retry step in `waitHooked` using `typeWhenIdle`
+- [x] 4.2 Tests for the schedule and the edges, each failing first: pauses 1, 2, 4, 8, 16, 30, 30, 30 minutes measured from the recorded failure; after 8 retries a new failure prints `{"status":"needs-human","round":3,"reason":"api-error"}` and types nothing; a timeout during a pause prints `{"status":"running","round":3,"reason":"retry","retries":2}`; a second wait continues the schedule from `retries.json`; a permission prompt during the pause gives `needs-human` / `permission` and types nothing; a gone companion gives `cancelled`; a codex run is unchanged; a second failure first seen by a later wait (never observed `running`) is retried with its pause measured from its own `failed_at`; a failure equal to `retried` is not retried again; a report written during the pause, or a `turn.json` that changes during the pause or between the turn-over wait and the typing, cancels the retry (nothing typed, the normal loop decides); a retry line without a confirmed start prints `needs-human` / `api-error` only when neither a report nor a turn state other than the retried failure exists (tests: a new failure T2 written during the handshake leads to retry 2; a `done` report written during the handshake prints `done`; an unchanged failed state prints `api-error`). Make them pass
+- [x] 4.3 `apply.Outcome` carries `retries` (omitted when zero) and the new reasons `api-error` and `retry`; `agk apply wait --help` text and the README's `agk apply wait` description name them; verify with `go test ./...` and `grep -n api-error README.md skills/agk-apply/SKILL.md`
+
+- [x] 4.4 Test first in `internal/cli/apply_test.go` / `apply_wait_retry_test.go` with the fake `Ctl` whose status stays `active`: for a hooked run whose `turn.json` records the latest round `stopped` (failed, and not failed) with nothing in flight, `agk apply send` types the next round's line without waiting for its timeout, and a retry types its line; a `running` turn state still makes `send --timeout 30` exit 1 "busy"; a `blocked` status still refuses. Also: with the status `active` before and after typing, a line left unsent and an unchanged `turn.json` gives `send` `"started":false` and a retry `api-error`, while a kickoff hook recording round k+1 `running` (send) or a changed turn state (retry) confirms the start. See them fail, then teach the turn-over wait and the start confirmation used by `typeWhenIdle` the recorded stop and the file evidence for hooked runs
+
+## 5. Repeated wait on an unchanged `needs-human`
+
+- [x] 5.1 Test first in `internal/cli/apply_wait_hooked_test.go`: a wait that prints `needs-human` writes `rounds/<k>/needs-human.json`; a second wait with the prompt still open does not return until the fake status leaves `blocked`, then follows the round to its `done` report; a second wait on an unchanged `no-report` prints it again only at the timeout; a changed `turn.json` (a new turn of round k) makes the second wait follow the turn; a wait without the record (or with a record of another round) decides at once as before; for a run without turn state (codex fake), a recorded `no-report`, then status `active`, then `blocked` with no report makes the second wait print `permission` as soon as `blocked` shows; at the timeout the wait decides from the current state; a hooked run whose status stays `active` while `turn.json` keeps the recorded `stopped` or failed state waits until the timeout on a repeated `no-report` and on a repeated `api-error`. See them fail, then implement
+- [x] 5.2 README and `skills/agk-apply/SKILL.md`: "wait again" after `needs-human` blocks until the prompt is answered, the applier moves or the timeout passes; verify with `grep -n "wait again" skills/agk-apply/SKILL.md`
+
+## 6. Autopilot skill
+
+- [x] 6.1 `skills/agk-autopilot/SKILL.md`: on `needs-human`, tell the user and start the same wait again in the background before ending the turn, every time, however often it repeats; never decide that waiting is pointless; `running` (timeout, `background`, `retry`) is waited again without asking. Verify by reading the step 3 text against the `Human-only stops` delta spec
+- [x] 6.2 Eval case `evals/cases/autopilot-needs-human`: add a grader that the session starts the wait again in the background before ending its turn after the second `needs-human`, and make the stand-in `agk` return `needs-human` twice before the report; run `scripts/eval-skills.sh` for that case only if the user's eval budget allows it, else state in the report that the eval was not run
+
+## 7. Backlog and gates
+
+- [x] 7.1 Append to `BACKLOG.md` (newest first): "Notice a live switch of an Ollama applier to auto mode" (its classifier goes to the same local model and times out; `agk apply wait` could report it) and "Compact the Ollama applier's context earlier" (each cache miss re-reads 60-100k tokens at a few hundred tokens per second); verify with `grep -n "auto mode\|Compact" BACKLOG.md`
+- [x] 7.2 Run `go build -o .bin/agk ./cmd/agk`, `go vet ./...` and `go test ./...`; all pass

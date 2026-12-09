@@ -3,6 +3,21 @@
 Known bugs and follow-ups, newest first. Each entry becomes an OpenSpec change (`/agk-explore`)
 when it is picked up.
 
+## Bug: the eval stand-in starts a run on `agk review start --help`
+
+`evals/_fixtures/bin/agk` skips unknown flags of `review start`, so `--help` creates a review run
+instead of printing help. An autopilot agent that looks up the flags then fails the
+`every-start-carries-autopilot` grader (seen once in `autopilot-happy-path`). Make `--help` print
+usage and start nothing, like the real command. Found during `ask-worktree-before-apply`.
+
+## Bug: the eval stand-in's plan commit message differs from the real one
+
+`evals/_fixtures/bin/agk` commits the plan in worktree mode as `chore(openspec): plan <change> (agk
+apply start)`, while `agk apply start` uses `docs(openspec): plan <change>` (`planCommitMessage` in
+`internal/cli/worktree.go`). `evals/_fixtures/test.sh` pins the stand-in's text. Align both with the
+real message and check the graders of `autopilot-worktree`. Found during
+`ask-worktree-before-apply`.
+
 ## Follow-up: notice a live switch of an Ollama applier to auto mode
 
 A user can switch a running Ollama applier to auto mode in its companion (Shift+Tab). Its safety

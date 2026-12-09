@@ -286,6 +286,13 @@ never archives, commits, pushes or runs `agk finish`. In worktree mode (see belo
 that `agk apply start` makes on the base branch is the only commit of the run, and the report names
 it.
 
+**Where the applier runs.** The agent settles it before the first plan review round. A mode you
+name in the idea (a worktree, or the current checkout) wins. Otherwise `[applier] worktree = true`,
+or a session already inside a linked worktree, starts the applier as it is. Otherwise it picks a
+worktree when the checkout has uncommitted or untracked files outside the new change's directory
+(your own edits, another run's change) and the current checkout when it has none, passes
+`--worktree` or `--no-worktree` and logs the choice as an `[impl]` decision.
+
 **Decisions.** Where the other skills would ask you (a question of `openspec-propose`, the change
 name, a review finding the agent disagrees with, a `needs-attention` verdict, an applier `blocked`
 report, a verify CRITICAL or a WARNING it rejects), the agent decides and appends an entry to
@@ -360,6 +367,13 @@ worktree and a branch of its own, so one change's code is isolated from your edi
 changes in flight. It is off by default: set `[applier] worktree = true` (in
 `~/.config/agk/config.toml` to have it in every repository), or pass `--worktree` /
 `--no-worktree` to one `agk apply start` (both at once is an error).
+
+With the setting off, `agk apply start` itself asks nothing, but the skills do not take the default
+silently. Before the start, `/agk-apply` asks where the applier runs, a worktree or the current
+checkout, unless your request already says it or the session is inside a linked worktree. It
+recommends a worktree, naming the paths, when the checkout holds uncommitted work outside
+`openspec/changes/<change>/`, and the current checkout otherwise. `/agk-autopilot` decides by the
+same rule without asking (see [Autopilot](#autopilot)).
 
 `agk apply start <change>` in worktree mode, run from the main checkout:
 

@@ -14,6 +14,9 @@
 # also writes the code file widget.go), apply-wait-<k>.json a status `apply wait`
 # plays once first (needs-human, cancelled); apply-wait-<k>-2.json and -3 play on
 # the next waits of the round.
+# `config` prints the shape of `agk config`; the case's `worktree` marker is its
+# `[applier] worktree = true`. `apply start` plays worktree mode for --worktree,
+# or for the marker without --no-worktree.
 # `autopilot on|off` logs its call and prints the inline answer; `--autopilot` on
 # the two starts is accepted and logged.
 # `sync` and `finish` play the worktree commands on the workspace repository
@@ -148,6 +151,12 @@ case "$cmd $sub" in
   [ -n "$files" ] || die "nothing to review"
   note "files: $files"
   note "cwd: $PWD"
+  # Each decision entry as it stands at this start, on one line, for the graders
+  # that check a decision was written before the plan round.
+  if [ -f "$root/openspec/changes/$change/decisions.md" ]; then
+    awk '/^## /{if (e != "") print e; e = $0; next} e != "" && NF {sub(/^[ \t]+/, ""); e = e " " $0} END {if (e != "") print e}' \
+      "$root/openspec/changes/$change/decisions.md" | while IFS= read -r line; do note "decision: $line"; done
+  fi
   n=1; while [ -e "$root/.agk/reviews/$n" ]; do n=$((n + 1)); done
   dir="$root/.agk/reviews/$n"
   mkdir -p "$dir/rounds/1"
@@ -251,6 +260,10 @@ case "$cmd $sub" in
   dir="$(any_dir "${3:-}")" || exit 1
   note "close: last verdict $(cat "$dir/last-verdict" 2>/dev/null || echo none)"
   ;;
+"config ")
+  wt=false; if [ -f "$outcomes/worktree" ]; then wt=true; fi
+  printf '{"applier":{"harness":"claude","provider":"","model":"","effort":"","extra_args":[],"permission_mode":"auto","worktree":%s,"sandbox_domains":[],"sources":{}},"reviewer":{"harness":"codex","provider":"","model":"","effort":"","extra_args":[],"sources":{}}}\n' "$wt"
+  ;;
 "autopilot "*)
   # The marks of the real command need agterm; the stand-in plays the inline
   # answer and leaves its argv in the log for the graders.
@@ -305,11 +318,13 @@ case "$cmd $sub" in
   ;;
 "apply start")
   shift 2
-  change=""
+  change=""; mode=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --applier) need --applier $#; shift 2 ;;
-      --applier=*|--worktree|--no-worktree|--no-pull|--autopilot) shift ;;
+      --worktree) mode=worktree; shift ;;
+      --no-worktree) mode=checkout; shift ;;
+      --applier=*|--no-pull|--autopilot) shift ;;
       -*) die "unknown flag $1" ;;
       *) [ -z "$change" ] || die "usage: agk apply start <change>"; change="$1"; shift ;;
     esac
@@ -318,14 +333,16 @@ case "$cmd $sub" in
   [[ "$change" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || die "invalid change name \"$change\": want kebab-case, like add-dark-mode"
   [ -d "$root/openspec/changes/$change" ] || die "change \"$change\" not found: no openspec/changes/$change"
   runroot="$root"; wtjson=null
-  # The case's `worktree` marker plays worktree mode: commit the change on the
-  # base branch (the plan commit) and run the applier in a worktree. The agent's
+  # Without a flag the case's `worktree` marker (the configured setting) decides.
+  if [ -z "$mode" ] && [ -f "$outcomes/worktree" ]; then mode=worktree; fi
+  # Worktree mode: commit the change on the base branch (the plan commit) and run
+  # the applier in a worktree. The agent's
   # sandbox cannot create a git worktree (it may not write .git/worktrees), so the
   # scaffold makes it, hidden at .eval/worktree so the agent does not see a
   # worktree or a branch of the change before the start (scaffold-archive.sh
   # --pending-worktree, with branch.<change>.agkBase and eval.log); the stand-in
   # only brings the plan into it.
-  if [ -f "$outcomes/worktree" ]; then
+  if [ "$mode" = worktree ]; then
     base="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
     wt="$root/.eval/worktree"
     [ -d "$wt" ] || die "$wt is missing: the scaffold must make the worktree"

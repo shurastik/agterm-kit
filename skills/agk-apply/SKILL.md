@@ -18,22 +18,53 @@ in.
 
 ## Loop
 
+0. **Mode**: settle where the applier runs, in a worktree or in the current checkout, before
+   `agk apply start`. A run driven by `agk-autopilot` follows that skill's rule instead of this
+   step: it never asks.
+   - The request names the mode (a worktree, or the current checkout): start with `--worktree` or
+     `--no-worktree` and ask nothing, whatever the setting says.
+   - Otherwise read the setting (`applier.worktree` in the output of `agk config`) and check for a
+     linked worktree:
+     ```bash
+     agk config
+     git rev-parse --path-format=absolute --git-dir --git-common-dir
+     ```
+     Setting `true`, or a linked worktree (the two printed paths differ): ask nothing and start
+     with neither flag.
+   - Setting `false` in the main checkout: ask the user. First look for other work in the checkout:
+     ```bash
+     git status --porcelain --untracked-files=all
+     ```
+     Every path outside `openspec/changes/<change>/` is foreign. The question offers exactly two
+     answers, **a worktree** and **the current checkout**, and says that a worktree pulls the base
+     branch and commits the change's artifacts on it. The recommended answer comes first, marked
+     recommended: the worktree when there are foreign paths, and then the question names up to five
+     of them (the files of another change as one `openspec/changes/<name>/`); otherwise the current
+     checkout.
+   - In Claude Code ask with `AskUserQuestion`. Without a structured question tool (Codex), ask the
+     same question in chat, with the two answers and the recommendation, and end your turn without
+     running `agk apply start`; start after the answer.
+   - After the answer, start with `--worktree` or `--no-worktree` as answered, never without a flag.
+
 1. **Start** from the repo (or worktree) root, once the change's artifacts are complete:
    ```bash
    agk apply start <change>          # --applier codex or --applier claude:<model> for one run;
                                      # --applier claude@ollama:<model> runs it on a local Ollama model
-                                     # --worktree / --no-worktree: override [applier] worktree for one run
+                                     # --worktree / --no-worktree: the mode of step 0, overrides
+                                     # [applier] worktree for one run
                                      # --no-pull: worktree mode only, skip the pull of the base branch
    ```
    stdout: `{"companion":"<id>","dir":"<run dir>","started":true|false,"worktree":"<path>"|null,"pulled":true|false}`.
    Keep `dir`.
    - `worktree` set: the applier runs in that git worktree, on branch `<change>` (worktree mode,
-     `[applier] worktree = true` or `--worktree`: agk pulled the base branch when it has an upstream,
-     committed the change's artifacts there and created `.worktrees/<change>`). From now on work in
-     that directory: `cd <worktree>` for the review (`agk-review`) and verify steps, and run
+     from `--worktree`, or from `[applier] worktree = true` with neither flag: agk pulled the base
+     branch when it has an upstream, committed the change's artifacts there and created
+     `.worktrees/<change>`). From now on work in that directory: `cd <worktree>` for the review
+     (`agk-review`) and verify steps, and run
      `agk apply wait/send/close` and `agk review` from there. The work is finished by `/agk-archive`
      (it syncs, runs the gates, archives and merges with `agk finish`); do not commit, merge or
-     remove the worktree yourself. `null`: the applier runs in the current checkout, as before.
+     remove the worktree yourself. `null`: the applier runs in the current checkout
+     (`--no-worktree`, the mode off, or a start from inside a linked worktree).
    - exit 1 with `nothing to apply`, an openspec error, or a not-ready message: report it and stop.
      The same goes for a worktree-mode refusal (detached HEAD, a branch or directory named like the
      change already in the way, a failed pull or plan commit): report git's message and stop.

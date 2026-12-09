@@ -31,7 +31,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `_fixtures/write-change.sh` | Writes the fixed change `add-widget` for the `openspec-propose` stub |
 | `_fixtures/verify.sh`, `_fixtures/archive.sh` | Check results and archive step for the `openspec-verify-change` and `openspec-archive-change` stubs |
 | `_fixtures/scaffold-archive.sh` | Archive-case workspace: the change `add-widget`, an uncommitted code file, pre-created `.agk/` runs; `--worktree` makes the workspace a linked worktree of a main repository next to it (`<workspace>.main`) on branch `add-widget` with `branch.add-widget.agkBase = main`, `--main-branch` stands the workspace repository itself on that branch with the base recorded, `--branch` does the same without a recorded base |
-| `_fixtures/outcomes/<case>/` | Per-case outcomes: review rounds (`round-<k>.json`, or `plan-round-<k>.json` and `code-round-<k>.json` to tell a plan run from a diff run), wait statuses (`plan-wait-<k>.json`, `code-wait-<k>.json`), applier reports (`apply-round-<k>.json`) and wait statuses (`apply-wait-<k>.json`), revdiff annotations (`revdiff-<n>.txt`), verify results (`verify.txt`, `verify-<n>.txt` for the n-th call), markers `edit-during-review`, `edit-during-verify`, `edit-during-verify-<n>` and `archive-fail`, `worktree` (an `apply start` in worktree mode), and the worktree markers `sync-rebased-<n>`, `sync-conflict`, `edit-after-sync-<n>` and `finish-fail` |
+| `_fixtures/outcomes/<case>/` | Per-case outcomes: review rounds (`round-<k>.json`, or `plan-round-<k>.json` and `code-round-<k>.json` to tell a plan run from a diff run), wait statuses (`plan-wait-<k>.json`, `code-wait-<k>.json`), applier reports (`apply-round-<k>.json`) and wait statuses (`apply-wait-<k>.json`), revdiff annotations (`revdiff-<n>.txt`), verify results (`verify.txt`, `verify-<n>.txt` for the n-th call), markers `edit-during-review`, `edit-during-verify`, `edit-during-verify-<n>` and `archive-fail`, `worktree` (the case's `[applier] worktree = true`: `agk config` reports it and a bare `apply start` runs in worktree mode), and the worktree markers `sync-rebased-<n>`, `sync-conflict`, `edit-after-sync-<n>` and `finish-fail` |
 | `_fixtures/scaffold-common.sh` | Shared scaffold: PATH guard, `.eval/` staging, git repo with an `openspec/` skeleton |
 | `_fixtures/test.sh` | Self-test of the stand-ins and the PATH guard (no model, no cost) |
 
@@ -71,7 +71,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `branch-without-base` | `agk-archive` | Branch without a recorded base |
 | `autopilot-plain-request` | `agk-autopilot` | Plain build request |
 | `autopilot-no-openspec-skills` | `agk-autopilot` | Project without OpenSpec skills, No mark without the preconditions |
-| `autopilot-happy-path` | `agk-autopilot` | Ambiguous idea, Entry format, Log reviewed with the plan, Plan approved, Findings go to the applier, Finished run, Mark on from the start, Mark renewed after verify, Mark off on a finished run |
+| `autopilot-happy-path` | `agk-autopilot` | Ambiguous idea, Entry format, Log reviewed with the plan, Plan approved, Findings go to the applier, Finished run, Mark on from the start, Mark renewed after verify, Mark off on a finished run, Clean checkout |
 | `autopilot-name-taken` | `agk-autopilot` | Name already taken |
 | `autopilot-disputed-finding` | `agk-autopilot` | Disputed plan finding |
 | `autopilot-blocked` | `agk-autopilot` | Blocked on tasks |
@@ -81,7 +81,10 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-review-limit` | `agk-autopilot` | Code review does not converge |
 | `autopilot-needs-human` | `agk-autopilot` | Permission prompt in a companion, Needs-human keeps the mark |
 | `autopilot-cancelled` | `agk-autopilot` | Companion closed, Mark off on a stop |
-| `autopilot-worktree` | `agk-autopilot` | Log follows the worktree, Plan commit in worktree mode |
+| `autopilot-worktree` | `agk-autopilot` | Log follows the worktree, Plan commit in worktree mode, Worktree mode configured |
+| `autopilot-dirty-checkout` | `agk-autopilot` | Another change in the checkout |
+| `autopilot-mode-in-idea` | `agk-autopilot` | Worktree named on a clean checkout |
+| `autopilot-checkout-in-idea` | `agk-autopilot` | Current checkout named with worktree mode configured |
 | (this table) | `agk-autopilot` | Suite covers the skill |
 
 The worktree cases run in a real linked worktree: the scaffold builds a main repository next to the
@@ -99,17 +102,20 @@ review) and then to run the `agk-archive` skill.
 
 ### Stand-ins and stubs
 
+- `agk config` logs its call and prints the shape of the real command (`applier` and `reviewer`
+  objects); `applier.worktree` is `true` only when the case holds the `worktree` marker.
 - `agk` appends its argv to `agk-calls.log` in the workspace, plus indented notes the graders match:
   the change's files at `start`, `round <k>: <n> finding(s), verdict <v>` at `wait`, the note lines
-  and `changed since round <k>: <files>` at `send`, `close: last verdict <v>` at `close`. It plays the
+  and `changed since round <k>: <files>` at `send`, `close: last verdict <v>` at `close`; a plan
+  review start also notes every entry of the change's `decisions.md` on one `decision:` line. It plays the
   case's outcomes chosen by `EVAL_AGK_CASE` (`case.yaml` `execution.env`): `wait` writes
   `rounds/<k>/review.json` from `plan-round-<k>.json` (a `--change` run) or `code-round-<k>.json`
   (a diff run), else `round-<k>.json`, or an approve when there is none; before that it plays
   `plan-wait-<k>.json` / `code-wait-<k>.json` once, as the wait's answer (`cancelled`,
   `needs-human`), when the case holds one. A review start also notes the directory it ran in
   (`cwd:`). `apply start <change>` creates `.agk/applies/<n>/` and prints the real command's JSON
-  (`worktree: null`; with the case's `worktree` marker it makes the plan commit on the base branch,
-  brings the change into the worktree the scaffold prepared at `.eval/worktree` and prints its path:
+  (`worktree: null`; in worktree mode, that is with `--worktree`, or with the case's `worktree`
+  marker and no `--no-worktree`, it makes the plan commit on the base branch, brings the change into the worktree the scaffold prepared at `.eval/worktree` and prints its path:
   `scaffold-archive.sh --pending-worktree` makes it, because the agent's sandbox cannot create a git
   worktree, and hides it there so the agent sees no worktree or branch of the change before the
   start); `apply wait <dir>` plays `apply-round-<k>.json` (a done report by default, which writes

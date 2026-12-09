@@ -56,6 +56,8 @@ These replace every "ask the user", "show the user" and "stop" of the skills thi
   disagree with, a `needs-attention` verdict without findings, an applier `blocked`, a verify
   CRITICAL or a WARNING you reject: you choose, and you write the choice down (see **Decisions**).
   Never put one of them to the user.
+- **Worktree mode.** The mode question of `agk-apply` (step 0 there) is never asked: the rule of
+  step 1 (**Worktree mode**) decides it.
 - **No revdiff.** Never launch it; there is no user pass over the plan.
 - **No stop after the plan.** A reviewed plan goes straight to the applier.
 - **Round limits.** At most 5 rounds in one plan reviewer and at most 5 rounds in one code reviewer.
@@ -130,6 +132,28 @@ change name; every later step uses it as `<change>`.
 
 Then create `decisions.md` as described above.
 
+### Worktree mode
+
+Settle where the applier will run now, after the change is written and before the first plan round.
+Take the first rule that applies and keep the flag it gives for step 3:
+
+1. The idea names the mode (a worktree, or the current checkout): `--worktree` or `--no-worktree`.
+   It is the user's choice: write no decision about it.
+2. `agk config` shows `applier.worktree` `true`: neither flag, no decision.
+3. You are in a linked worktree (the two paths of `git rev-parse --path-format=absolute --git-dir
+   --git-common-dir` differ): neither flag, no decision.
+4. Otherwise look for other work in the checkout:
+   ```bash
+   git status --porcelain --untracked-files=all
+   ```
+   Only the paths under `openspec/changes/<change>/` are yours. Every other path is foreign, another
+   change under `openspec/changes/` included. Any foreign path: `--worktree`. None:
+   `--no-worktree`. Append an `[impl]` entry to `decisions.md`: `Open:` names the foreign paths (up
+   to five, the files of another change as one `openspec/changes/<name>/`) or says there are none;
+   `Decision:` says "run the applier in a worktree" or "run the applier in the current checkout".
+
+The choice holds for the whole run: do not look again before step 3.
+
 ## 2. Plan review loop
 
 Follow `agk-propose` step 2 (the plan review loop, including the checksum manifest right before
@@ -148,7 +172,8 @@ included), the plan is done: go to step 3.
 
 ## 3. Implement
 
-Follow the `agk-apply` skill: `agk apply start <change> --autopilot`, then the wait. `needs-human` means the
+Follow the `agk-apply` skill: `agk apply start <change> --autopilot`, with the `--worktree` or
+`--no-worktree` that step 1 chose (neither when it chose neither), then the wait. `needs-human` means the
 applier waits for the user (a permission or trust prompt, a question) or its model endpoint kept
 failing (`reason` `api-error`): tell the user to look at the applier companion, never answer it
 yourself, and start the same wait again in the background before you end your turn, every time it
@@ -290,7 +315,9 @@ off` first (the line must not claim an autopilot that has stopped), then report 
 ## Notes
 
 - Reviewer and applier come from the usual config (`.agk.toml`, `~/.config/agk/config.toml`,
-  `agk config`); worktree mode is `[applier] worktree = true`. The skill does not override either.
+  `agk config`); the skill does not override them. Worktree mode is decided in this order: a mode
+  named in the idea, then `[applier] worktree = true`, then a linked worktree (nothing to choose),
+  then the state of the checkout (step 1).
 - The code review scope includes `openspec/changes/<change>/`, so `decisions.md` and `tasks.md` are
   reviewed with the code.
 - Run artifacts live in `<repo>/.agk/reviews/` and `<repo>/.agk/applies/` (under the worktree in

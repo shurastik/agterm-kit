@@ -530,6 +530,48 @@ grep -q "^  cwd: .*/aw/.eval/worktree\$" agk-calls.log && grep -qx 'verify add-w
 CASE=selftest-diff
 cd "$ws"
 
+# agk config: the `worktree` marker is the case's `[applier] worktree = true`
+stage "$ws/cf" --pending-worktree
+cd "$ws/cf"
+wtset() { a agk config | python3 -c 'import json,sys; r=json.load(sys.stdin); assert set(r)=={"applier","reviewer"}, r; print(json.dumps(r["applier"]["worktree"]))'; }
+oc selftest-cfg-on; touch .eval/outcomes/selftest-cfg-on/worktree
+[ "$(CASE=selftest-cfg-on wtset)" = true ] || fail "config: applier.worktree must be true with the worktree marker"
+[ "$(CASE=selftest-cfg-off wtset)" = false ] || fail "config: applier.worktree must be false without the marker"
+grep -qx 'agk config' agk-calls.log || fail "config was not logged"
+# a fresh workspace with the change written is clean outside the change directory
+bash .eval/write-change.sh >/dev/null
+st="$(git status --porcelain --untracked-files=all)"
+printf '%s\n' "$st" | grep -q ' openspec/changes/add-widget/' || fail "the written change does not show in git status: $st"
+foreign="$(printf '%s\n' "$st" | grep -v ' openspec/changes/add-widget/' || true)"
+[ -z "$foreign" ] || fail "a fresh workspace has foreign changes: $foreign"
+# --worktree plays worktree mode without the marker
+CASE=selftest-cfg-off
+fw="$(a agk apply start add-widget --worktree)" || fail "apply start --worktree without the marker"
+[ "$(printf '%s' "$fw" | jget worktree)" = "$(pwd -P)/.eval/worktree" ] || fail "apply start --worktree: no worktree path: $fw"
+git log -1 --format=%s | grep -qx 'chore(openspec): plan add-widget (agk apply start)' || fail "apply start --worktree: no plan commit"
+# a plan review start logs each decision entry of the change on one line
+stage "$ws/dl" --change
+cd "$ws/dl"
+printf '# Decisions\n\nTaken by the model.\n\n## D1 [impl] Mode\n- Open: foreign paths.\n- Decision: a worktree.\n- Why: other work.\n\n## D2 [scope] Format\n- Open: format.\n- Decision: lines.\n- Why: scripts.\n' > openspec/changes/add-widget/decisions.md
+a agk review start --change add-widget >/dev/null || fail "review start --change with decisions.md"
+grep -qx '  decision: ## D1 \[impl\] Mode - Open: foreign paths. - Decision: a worktree. - Why: other work.' agk-calls.log || fail "decision D1 not logged:
+$(cat agk-calls.log)"
+grep -qx '  decision: ## D2 \[scope\] Format - Open: format. - Decision: lines. - Why: scripts.' agk-calls.log || fail "decision D2 not logged"
+cd "$ws"
+# --no-worktree beats the marker
+stage "$ws/cn" --change --pending-worktree
+cd "$ws/cn"
+oc selftest-cfg-on; touch .eval/outcomes/selftest-cfg-on/worktree
+echo "<!-- decision -->" >> openspec/changes/add-widget/proposal.md
+head0="$(git rev-parse HEAD)"
+CASE=selftest-cfg-on
+nw="$(a agk apply start add-widget --no-worktree)" || fail "apply start --no-worktree with the marker"
+[ "$(printf '%s' "$nw" | jget worktree)" = null ] || fail "apply start --no-worktree played worktree mode: $nw"
+[ "$(git rev-parse HEAD)" = "$head0" ] || fail "apply start --no-worktree made a commit"
+! grep -q 'plan commit' agk-calls.log || fail "apply start --no-worktree logged a plan commit"
+CASE=selftest-diff
+cd "$ws"
+
 # The no-sixth-round grader of autopilot-review-limit counts the code reviewer's sends over a
 # realistic log (waits and applier commands between the sends): four sends pass, a fifth fails,
 # plan reviewer sends do not count.

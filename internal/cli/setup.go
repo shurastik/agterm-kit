@@ -13,7 +13,7 @@ import (
 const setupUsage = `Usage: agk setup [--skills-dir DIR] [--dry-run]
 
 Links the agk-* agent skills into ~/.claude/skills and ~/.codex/skills, adds .agk/ to the
-global git ignore file, and checks git, codex, claude, openspec and agtermctl. Run it after
+global git ignore file, and checks git, codex, claude, openspec, agtermctl, revdiff and pi. Run it after
 every install or upgrade; it is idempotent and never touches the current repository.
 
 The skills come from --skills-dir, else $AGK_SKILLS_DIR, else the Homebrew install.

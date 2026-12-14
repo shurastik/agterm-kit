@@ -32,6 +32,8 @@ type shownRole struct {
 	ExtraArgs      []string          `json:"extra_args"`
 	PermissionMode *string           `json:"permission_mode"`
 	Worktree       *bool             `json:"worktree"`
+	MaxContext     *int64            `json:"max_context"`
+	Unsandboxed    *bool             `json:"unsandboxed"`
 	Sources        map[string]string `json:"sources"`
 }
 

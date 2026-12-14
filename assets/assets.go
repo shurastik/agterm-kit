@@ -2,7 +2,9 @@
 package assets
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
 	"strings"
 )
 
@@ -80,3 +82,19 @@ var PlanReviewPrompt string
 //
 //go:embed review-fixup-prompt.md
 var ReviewFixupPrompt string
+
+//go:embed pi-status-extension.ts
+var piStatusExtension string
+
+// piAgkPlaceholder stands for the agk executable path in the extension.
+const piAgkPlaceholder = "__AGK__"
+
+// PiStatusExtension is the pi extension that sets a pi applier's agent status
+// by running the agk binary at path agk, written into it as a JSON string.
+func PiStatusExtension(agk string) string {
+	var q bytes.Buffer
+	enc := json.NewEncoder(&q)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(agk) // a string always encodes
+	return strings.Replace(piStatusExtension, piAgkPlaceholder, strings.TrimSuffix(q.String(), "\n"), 1)
+}

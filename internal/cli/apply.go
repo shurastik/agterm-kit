@@ -103,30 +103,48 @@ func (e *Env) applyCmd(ctx context.Context, args []string) int {
 // file, because typed input and the companion command line are single lines.
 func kickoff(prompt string) string { return "Read " + prompt + " and follow it." }
 
-// applierFiles writes the claude applier's settings (deny rules and the
-// turn-state hooks) and rules into dir; a codex applier gets its rules inside
-// each prompt instead.
+// applierPaths is where the files of a run's applier are.
+func applierPaths(dir, harnessName string) harness.ApplierFiles {
+	switch harnessName {
+	case config.Claude:
+		return harness.ApplierFiles{Settings: filepath.Join(dir, settingsFile), Rules: filepath.Join(dir, rulesFile)}
+	case config.Pi:
+		return harness.ApplierFiles{Rules: filepath.Join(dir, rulesFile), AgentDir: filepath.Join(dir, piDirName)}
+	}
+	return harness.ApplierFiles{}
+}
+
+// applierFiles writes into dir the claude applier's settings (deny rules and
+// the turn-state hooks) or the pi applier's configuration directory, and the
+// rules; a codex applier gets its rules inside each prompt instead.
 func (e *Env) applierFiles(dir string, w config.Worker) (harness.ApplierFiles, error) {
-	if w.Harness != config.Claude {
-		return harness.ApplierFiles{}, nil
+	f := applierPaths(dir, w.Harness)
+	if f.Rules == "" {
+		return f, nil
 	}
 	exe, err := e.Executable()
 	if err != nil {
-		return harness.ApplierFiles{}, fmt.Errorf("locate agk binary: %v", err)
+		return f, fmt.Errorf("locate agk binary: %v", err)
 	}
-	settings, err := applierSettings(exe, dir, w)
-	if err != nil {
-		return harness.ApplierFiles{}, err
-	}
-	f := harness.ApplierFiles{Settings: filepath.Join(dir, settingsFile), Rules: filepath.Join(dir, rulesFile)}
-	if err := fsx.ReplaceFile(f.Settings, settings, 0o644); err != nil {
-		return f, err
+	if w.Harness == config.Pi {
+		if err := piConfig(f.AgentDir, exe, w); err != nil {
+			return f, err
+		}
+	} else {
+		settings, err := applierSettings(exe, dir, w)
+		if err != nil {
+			return f, err
+		}
+		if err := fsx.ReplaceFile(f.Settings, settings, 0o644); err != nil {
+			return f, err
+		}
 	}
 	return f, fsx.ReplaceFile(f.Rules, []byte(apply.Rules()), 0o644)
 }
 
-// inlineRules reports whether the harness takes the rules in the prompt.
-func inlineRules(w config.Worker) bool { return w.Harness != config.Claude }
+// inlineRules reports whether the harness takes the rules in the prompt:
+// claude and pi take them in their system prompt.
+func inlineRules(w config.Worker) bool { return w.Harness == config.Codex }
 
 // ApplyStart implements `agk apply start <change> [--applier H[@P][:M]]
 // [--worktree | --no-worktree] [--no-pull]`.
@@ -171,6 +189,11 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	}
 	e.warnSame(cfg)
 	w := cfg.Applier
+	// pi cannot be confined, so it needs the user's word before anything is
+	// pulled, committed or created.
+	if w.Harness == config.Pi && !w.Unsandboxed {
+		return e.errorf("applier harness pi has no sandbox and no permission prompts: it runs every command with your permissions; to allow that, set unsandboxed = true in the [applier] table of a config file")
+	}
 	if err := e.checkProvider(ctx, config.Applier, w); err != nil {
 		return e.errorf("%v", err)
 	}
@@ -206,9 +229,12 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	if err != nil {
 		return e.errorf("write applier files: %v", err)
 	}
-	if w.Harness == config.Claude {
+	switch w.Harness {
+	case config.Claude:
 		st.Session = e.NewSessionID()
 		st.TurnHooks = true
+	case config.Pi:
+		st.Session = e.NewSessionID()
 	}
 	report := filepath.Join(rundir.RoundDir(dir, 1), apply.ReportFile)
 	prompt, err := apply.FirstPrompt(change, report, inlineRules(w))
@@ -455,10 +481,7 @@ func (e *Env) ApplySend(ctx context.Context, args []string) int {
 		if err != nil {
 			return e.errorf("%v", err)
 		}
-		files := harness.ApplierFiles{}
-		if run.state.Worker.Harness == config.Claude {
-			files = harness.ApplierFiles{Settings: filepath.Join(run.dir, settingsFile), Rules: filepath.Join(run.dir, rulesFile)}
-		}
+		files := applierPaths(run.dir, run.state.Worker.Harness)
 		code := e.headlessRound(ctx, driver, run.dir, run.root, k, run.state, files, line)
 		if c := e.printJSON(sendRound{Round: k}); c != ExitOK {
 			return c

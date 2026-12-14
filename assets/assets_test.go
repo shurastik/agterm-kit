@@ -66,3 +66,29 @@ func TestSandboxDomainsAssetSkipsCommentsAndBlankLines(t *testing.T) {
 		}
 	}
 }
+
+func TestPiStatusExtension(t *testing.T) {
+	const agk = `/Applications/my "agk" tools/bin/agk <&>`
+	got := PiStatusExtension(agk)
+	for _, want := range []string{
+		`const agk = "/Applications/my \"agk\" tools/bin/agk <&>";`,
+		`pi.on("agent_start", () => report("active"));`,
+		`pi.on("agent_settled", () => report("completed"));`,
+		`pi.exec(agk, ["review", "hook", state], { timeout: `,
+		`if (!process.env.AGTERM_SESSION_ID) return;`,
+		"} catch {",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("extension lacks %q:\n%s", want, got)
+		}
+	}
+	// no runtime imports: only the type import, which is erased
+	for _, l := range strings.Split(got, "\n") {
+		if strings.HasPrefix(l, "import ") && !strings.HasPrefix(l, "import type ") || strings.Contains(l, "require(") {
+			t.Errorf("runtime import: %q", l)
+		}
+	}
+	if strings.Contains(got, piAgkPlaceholder) {
+		t.Error("placeholder left in the extension")
+	}
+}

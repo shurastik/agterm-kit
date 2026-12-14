@@ -25,6 +25,12 @@ type Worker struct {
 	// Endpoint is the provider's resolved endpoint, pinned when a run starts;
 	// empty for a worker with no provider and in old run directories.
 	Endpoint string `json:"endpoint,omitempty"`
+	// MaxContext is the context size, in tokens, at which the harness starts
+	// compacting; 0 leaves it to the harness.
+	MaxContext int64 `json:"max_context,omitempty"`
+	// Unsandboxed is the user's consent to an applier harness with no sandbox;
+	// always false for the reviewer.
+	Unsandboxed bool `json:"unsandboxed,omitempty"`
 }
 
 // Flags are the raw role flags, HARNESS[@PROVIDER][:MODEL]; empty when not given.
@@ -105,12 +111,13 @@ type state struct {
 
 func newState(role string) *state {
 	s := &state{role: role, w: defaults(role), src: map[string]string{}}
-	for _, k := range []string{"harness", "provider", "model", "effort", "extra_args"} {
+	for _, k := range []string{"harness", "provider", "model", "effort", "extra_args", "max_context"} {
 		s.src[k] = SourceDefault
 	}
 	if role == Applier {
 		s.src["worktree"] = SourceDefault
 		s.src["sandbox_domains"] = SourceDefault
+		s.src["unsandboxed"] = SourceDefault
 	}
 	s.fixPermission()
 	return s
@@ -133,13 +140,14 @@ func (s *state) fixPermission() {
 }
 
 // switchTo changes the worker identity, (harness, provider); options set for
-// another identity are dropped, the worktree mode is kept.
+// another identity are dropped, the worktree mode and the consent to run
+// unsandboxed are kept.
 func (s *state) switchTo(h, provider string) {
 	if h == s.w.Harness && provider == s.w.Provider {
 		return
 	}
-	s.w = Worker{Harness: h, Provider: provider, Worktree: s.w.Worktree}
-	for _, k := range []string{"model", "effort", "extra_args"} {
+	s.w = Worker{Harness: h, Provider: provider, Worktree: s.w.Worktree, Unsandboxed: s.w.Unsandboxed}
+	for _, k := range []string{"model", "effort", "extra_args", "max_context"} {
 		s.src[k] = SourceDefault
 	}
 	if s.role == Applier {
@@ -190,6 +198,15 @@ func (s *state) apply(l *Layer, source string) error {
 		}
 		s.w.SandboxDomains, s.src["sandbox_domains"] = slices.Clone(*l.SandboxDomains), source
 	}
+	if l.MaxContext != nil {
+		s.w.MaxContext, s.src["max_context"] = *l.MaxContext, source
+	}
+	if l.Unsandboxed != nil {
+		if s.role != Applier {
+			return fmt.Errorf("%s: %s.unsandboxed: only the applier can run unsandboxed", source, s.role)
+		}
+		s.w.Unsandboxed, s.src["unsandboxed"] = *l.Unsandboxed, source
+	}
 	if l.PermissionMode != nil {
 		if s.role != Applier || s.w.Harness != Claude {
 			return fmt.Errorf("%s: %s.permission_mode: only a claude applier has a permission mode", source, s.role)
@@ -218,7 +235,7 @@ func Resolve(files []*File, flags Flags) (Resolved, error) {
 			flag = flags.Reviewer
 		}
 		if flag != "" {
-			h, p, m, err := ParseFlag("--"+role, flag)
+			h, p, m, err := ParseFlag(role, flag)
 			if err != nil {
 				return Resolved{}, err
 			}
@@ -248,6 +265,12 @@ func Resolve(files []*File, flags Flags) (Resolved, error) {
 // check validates the resolved role: what a single layer cannot know.
 func (s *state) check() error {
 	w := s.w
+	if w.Harness == Pi && w.Provider != Ollama {
+		return fmt.Errorf("%s: %s.provider: the pi applier needs provider %q (as in pi@%s:<model>)", s.src["harness"], s.role, Ollama, Ollama)
+	}
+	if err := s.checkContext(); err != nil {
+		return err
+	}
 	if w.Provider != "" && w.Model == "" {
 		return fmt.Errorf("%s: %s.model: provider %q needs a model, none is set", s.src["provider"], s.role, w.Provider)
 	}
@@ -261,17 +284,35 @@ func (s *state) check() error {
 	return nil
 }
 
-// ParseFlag splits a role flag value HARNESS[@PROVIDER][:MODEL]: the model is
+// checkContext refuses a max_context below what the worker's harness takes.
+func (s *state) checkContext() error {
+	n, h := s.w.MaxContext, s.w.Harness
+	low, note := int64(MinContext), ""
+	if h == Claude {
+		low, note = ClaudeMinContext, fmt.Sprintf(" (%d for any harness)", MinContext)
+	}
+	if n == 0 || n >= low {
+		return nil
+	}
+	return fmt.Errorf("%s: %s.max_context: %d is below the minimum for a %s worker, %d tokens%s",
+		s.src["max_context"], s.role, n, h, low, note)
+}
+
+// ParseFlag splits role's flag value HARNESS[@PROVIDER][:MODEL]: the model is
 // everything after the first ':' (tags keep their colons), the provider the
 // text between '@' and that ':'. A flag without @PROVIDER names no provider.
-func ParseFlag(name, v string) (harness, provider, model string, err error) {
+func ParseFlag(role, v string) (harness, provider, model string, err error) {
+	name := "--" + role
 	head, m, hasModel := strings.Cut(v, ":")
 	h, p, hasProvider := strings.Cut(head, "@")
 	bad := func(why string) (string, string, string, error) {
 		return "", "", "", fmt.Errorf("%s %q: %s; want HARNESS[@PROVIDER][:MODEL] with HARNESS %s and PROVIDER %s",
-			name, v, why, strings.Join(Harnesses, " or "), strings.Join(Providers, " or "))
+			name, v, why, strings.Join(harnessesOf(role), " or "), strings.Join(Providers, " or "))
 	}
-	if !slices.Contains(Harnesses, h) {
+	if role == Reviewer && h == Pi {
+		return "", "", "", piReviewer(fmt.Sprintf("%s %q", name, v))
+	}
+	if !slices.Contains(harnessesOf(role), h) {
 		return bad("unknown harness")
 	}
 	if hasProvider && !slices.Contains(Providers, p) {

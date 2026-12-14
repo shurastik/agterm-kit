@@ -235,11 +235,11 @@ type startResult struct {
 }
 
 // envCommand quotes argv for the login shell, prefixed with `env`: the
-// variables of w's provider to remove (-u), the forwarded environment, and the
-// provider's variables, which come last so they win over the caller's values.
-// A worker with no provider and no forwarded variable gets no prefix.
+// variables of w's environment to remove (-u), the forwarded environment, and
+// the worker's variables, which come last so they win over the caller's values.
+// A worker with no variables of its own and no forwarded one gets no prefix.
 func (e *Env) envCommand(w config.Worker, argv ...string) (string, error) {
-	pe := harness.ProviderEnv(w)
+	pe := harness.WorkerEnv(w)
 	var parts []string
 	for _, name := range pe.Unset {
 		parts = append(parts, "'-u'", "'"+name+"'")

@@ -218,3 +218,14 @@ func TestSetupMissingRevdiffIsOptional(t *testing.T) {
 		t.Errorf("output:\n%s", s.out)
 	}
 }
+
+func TestSetupMissingPiIsOptional(t *testing.T) {
+	s := newSetupHarness(t)
+	delete(s.path, "pi")
+	if code := s.run(); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, s.out)
+	}
+	if !strings.Contains(s.out.String(), "missing  pi (optional)") {
+		t.Errorf("output:\n%s", s.out)
+	}
+}

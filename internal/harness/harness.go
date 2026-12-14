@@ -1,4 +1,4 @@
-// Package harness drives agent CLIs (claude, codex) as agk workers: the
+// Package harness drives agent CLIs (claude, codex, pi) as agk workers: the
 // interactive applier, a headless applier turn and a structured review turn.
 package harness
 
@@ -37,10 +37,11 @@ type Turn struct {
 	Resume  bool
 }
 
-// ApplierFiles are the claude applier's settings (deny rules) and system
-// rules; codex takes its rules inside the prompt.
+// ApplierFiles are the files of an applier run: the claude applier's settings
+// (deny rules) and system rules, or the pi applier's configuration directory
+// and rules; codex takes its rules inside the prompt.
 type ApplierFiles struct {
-	Settings, Rules string
+	Settings, Rules, AgentDir string
 }
 
 // ReviewerFiles are the claude reviewer's settings file (agent-status hooks);
@@ -86,6 +87,8 @@ func New(name string, rt Runtime) (Driver, error) {
 		return NewClaude(rt), nil
 	case config.Codex:
 		return NewCodex(rt), nil
+	case config.Pi:
+		return NewPi(rt), nil
 	}
 	return nil, fmt.Errorf("unknown harness %q", name)
 }
@@ -140,7 +143,7 @@ func (rt Runtime) stream(ctx context.Context, bin string, args []string, t Turn,
 	if environ == nil {
 		environ = os.Environ
 	}
-	env := ProviderEnv(t.Worker).Apply(ChildEnv(environ()))
+	env := WorkerEnv(t.Worker).Apply(ChildEnv(environ()))
 	err = rt.Exec(ctx, bin, args, t.Root, env, strings.NewReader(t.Prompt), ew)
 	ew.flush()
 	return err

@@ -1,0 +1,276 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/shurastik/agterm-kit/assets"
+	"github.com/shurastik/agterm-kit/internal/agterm/agtermtest"
+	"github.com/shurastik/agterm-kit/internal/apply"
+	"github.com/shurastik/agterm-kit/internal/config"
+	"github.com/shurastik/agterm-kit/internal/harness"
+)
+
+const piToml = "[applier]\nharness = \"pi\"\nprovider = \"ollama\"\nmodel = \"m\"\nunsandboxed = true\n"
+
+// piHarness is a test env with a fake pi driver and a repo configured for a pi
+// applier with extra config lines.
+func piHarness(t *testing.T, inAgterm bool, extra string) (*tenv, string) {
+	t.Helper()
+	h := newHarness(t, inAgterm)
+	h.drivers["pi"] = &fakeDriver{name: "pi"}
+	return h, repoWith(t, h, piToml+extra)
+}
+
+func readJSONFile(t *testing.T, path string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("%s: %v\n%s", path, err, b)
+	}
+	return out
+}
+
+func wantJSON(t *testing.T, path, want string) {
+	t.Helper()
+	var w map[string]any
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSONFile(t, path); !reflect.DeepEqual(got, w) {
+		t.Errorf("%s = %v\nwant %v", filepath.Base(path), got, w)
+	}
+}
+
+func TestApplyStartPiWritesTheRunConfiguration(t *testing.T) {
+	h, root := piHarness(t, true, "")
+	h.vars["OLLAMA_HOST"] = "gpu-box"
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	pi := filepath.Join(dir, "pi")
+	wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
+		"baseUrl":"http://gpu-box:11434/v1","api":"openai-completions","apiKey":"ollama",
+		"models":[{"id":"m","reasoning":true}]}}}`)
+	wantJSON(t, filepath.Join(pi, "settings.json"),
+		`{"defaultProvider":"ollama","defaultModel":"m","compaction":{"enabled":true},"packages":[]}`)
+	if b, err := os.ReadFile(filepath.Join(pi, "agk-status.ts")); err != nil || string(b) != assets.PiStatusExtension("/usr/local/bin/agk") {
+		t.Errorf("agk-status.ts = %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, rulesFile)); err != nil || string(b) != apply.Rules() {
+		t.Errorf("rules = %q, %v", b, err)
+	}
+}
+
+func TestApplyStartPiContextWindowFromMaxContext(t *testing.T) {
+	for n, quarter := range map[int]int{32768: 8192, 60000: 15000, 40003: 10000} {
+		h, root := piHarness(t, true, "max_context = "+strconv.Itoa(n)+"\n")
+		h.ctl.WaitStatus = "active"
+		if code := runApply(h, "start", "add-auth"); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.err)
+		}
+		pi := filepath.Join(applyDir(root), "pi")
+		q := strconv.Itoa(quarter)
+		wantJSON(t, filepath.Join(pi, "settings.json"), `{"defaultProvider":"ollama","defaultModel":"m",
+			"compaction":{"enabled":true,"reserveTokens":`+q+`,"keepRecentTokens":`+q+`},"packages":[]}`)
+		wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
+			"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
+			"models":[{"id":"m","reasoning":true,"contextWindow":`+strconv.Itoa(n)+`}]}}}`)
+	}
+}
+
+func TestApplyStartPiRefusesReroutingExtraArgs(t *testing.T) {
+	for _, arg := range []string{"--", "-nc", "--model=other"} {
+		h, root := piHarness(t, true, "worktree = true\nextra_args = [\""+arg+"\"]\n")
+		if code := runApply(h, "start", "add-auth"); code != 1 {
+			t.Fatalf("%s: exit %d", arg, code)
+		}
+		if msg := h.err.String(); !strings.Contains(msg, `"`+arg+`"`) || !strings.Contains(msg, "applier.extra_args") {
+			t.Errorf("%s: stderr = %q", arg, msg)
+		}
+		wantNothingStarted(t, h, root)
+	}
+}
+
+// wantNothingStarted checks that a refused start asked no provider, ran no git
+// step and created no run directory or companion.
+func wantNothingStarted(t *testing.T, h *tenv, root string) {
+	t.Helper()
+	if exists(filepath.Join(root, ".agk")) || exists(filepath.Join(root, ".worktrees")) {
+		t.Error("a run directory or worktree was created")
+	}
+	if len(h.ctl.Calls) != 0 || len(h.wt.calls) != 0 || len(h.modelCalls) != 0 {
+		t.Errorf("calls: agterm %v, git %v, provider %v", h.ctl.Calls, h.wt.calls, h.modelCalls)
+	}
+}
+
+func TestApplyStartPiNeedsConsent(t *testing.T) {
+	for name, toml := range map[string]string{
+		"unset":    "[applier]\nworktree = true\n",
+		"false":    "[applier]\nworktree = true\nunsandboxed = false\n",
+		"reviewer": "[reviewer]\nmodel = \"x\"\n",
+	} {
+		h := newHarness(t, true)
+		h.drivers["pi"] = &fakeDriver{name: "pi"}
+		root := repoWith(t, h, toml)
+		if code := runApply(h, "start", "--applier", "pi@ollama:m", "add-auth"); code != 1 {
+			t.Fatalf("%s: exit %d", name, code)
+		}
+		for _, want := range []string{"unsandboxed", "[applier]", "every command with your permissions"} {
+			if !strings.Contains(h.err.String(), want) {
+				t.Errorf("%s: stderr lacks %q: %s", name, want, h.err)
+			}
+		}
+		wantNothingStarted(t, h, root)
+	}
+}
+
+func TestApplyStartPiConsentOnlyMattersForPi(t *testing.T) {
+	for _, applier := range []string{"claude", "codex"} {
+		h := newHarness(t, true)
+		repoWith(t, h, "")
+		h.ctl.WaitStatus = "active"
+		if code := runApply(h, "start", "--applier", applier, "add-auth"); code != 0 {
+			t.Fatalf("%s: exit %d: %s", applier, code, h.err)
+		}
+	}
+}
+
+func TestApplyStartPiConsentInTheUserFile(t *testing.T) {
+	h := newHarness(t, true)
+	h.drivers["pi"] = &fakeDriver{name: "pi"}
+	userConfig(t, h, "[applier]\nunsandboxed = true\n")
+	root := repoWith(t, h, "")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "--applier", "pi@ollama:m", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if s := readApplyState(t, applyDir(root)); !s.Worker.Unsandboxed || s.Worker.Harness != "pi" {
+		t.Errorf("worker.json = %+v", s)
+	}
+}
+
+// realPi makes the env build pi's command lines with the real driver.
+func realPi(h *tenv) {
+	fake := h.env.Driver
+	h.env.Driver = func(name string) (harness.Driver, error) {
+		if name == "pi" {
+			return harness.New(name, harness.Runtime{})
+		}
+		return fake(name)
+	}
+}
+
+func TestApplyStartPiCompanion(t *testing.T) {
+	h, root := piHarness(t, true, "max_context = 40000\neffort = \"medium\"\n")
+	realPi(h)
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	if want := `{"companion":"COMP-1","dir":"` + dir + `","started":true,"worktree":null,"pulled":false}` + "\n"; h.out.String() != want {
+		t.Errorf("stdout = %q", h.out)
+	}
+	s := readApplyState(t, dir)
+	want := config.Worker{Harness: "pi", Provider: "ollama", Model: "m", Effort: "medium", MaxContext: 40000,
+		Unsandboxed: true, Endpoint: "http://localhost:11434"}
+	if s.Session != "SESS-NEW" || s.TurnHooks || !reflect.DeepEqual(s.Worker, want) {
+		t.Errorf("worker.json = %+v", s)
+	}
+	prompt := filepath.Join(dir, "rounds", "1", "prompt.md")
+	wantCmd := "'pi' '--agent-dir' '" + dir + "/pi' '--session-dir' '" + dir + "/pi/sessions' '--session-id' 'SESS-NEW'" +
+		" '--provider' 'ollama' '--model' 'm' '--thinking' 'medium' '--no-extensions' '-e' '" + dir + "/pi/agk-status.ts'" +
+		" '--no-skills' '--no-prompt-templates' '--no-approve' '--offline' '--append-system-prompt' '" + dir + "/applier-rules.md'" +
+		" 'Read " + prompt + " and follow it.'"
+	call := h.ctl.Calls[0]
+	if call.Method != "NewCompanion" || call.Args[1] != "add-auth · pi-apply r1" || call.Args[2] != wantCmd {
+		t.Errorf("call = %+v\nwant cmd %s", call, wantCmd)
+	}
+	// the rules reach the system prompt, not the round prompt
+	b, err := os.ReadFile(prompt)
+	if err != nil || strings.Contains(string(b), apply.Rules()) {
+		t.Errorf("prompt = %q, %v", b, err)
+	}
+	if exists(filepath.Join(dir, settingsFile)) {
+		t.Error("a pi run has no claude settings")
+	}
+}
+
+func TestApplyInlinePiRounds(t *testing.T) {
+	h, root := piHarness(t, false, "")
+	pi := h.drivers["pi"]
+	pi.onHeadless = func(tr harness.Turn) {
+		if err := os.WriteFile(filepath.Join(tr.Dir, apply.ReportFile), []byte(doneReport), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	note := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(note, []byte("fix it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runApply(h, "send", dir, note); code != 0 {
+		t.Fatalf("send exit %d: %s", code, h.err)
+	}
+	if len(pi.headless) != 2 {
+		t.Fatalf("turns = %+v", pi.headless)
+	}
+	files := harness.ApplierFiles{AgentDir: filepath.Join(dir, "pi"), Rules: filepath.Join(dir, rulesFile)}
+	for i, tr := range pi.headless {
+		prompt := filepath.Join(dir, "rounds", strconv.Itoa(i+1), "prompt.md")
+		if tr.Session != "SESS-NEW" || tr.Resume != (i == 1) || tr.Prompt != "Read "+prompt+" and follow it." || tr.Root != root {
+			t.Errorf("turn %d = %+v", i+1, tr)
+		}
+		if pi.files[i] != files {
+			t.Errorf("turn %d files = %+v", i+1, pi.files[i])
+		}
+		if b, err := os.ReadFile(prompt); err != nil || strings.Contains(string(b), apply.Rules()) {
+			t.Errorf("turn %d prompt = %q, %v", i+1, b, err)
+		}
+	}
+}
+
+func TestApplySendTypesIntoThePiCompanion(t *testing.T) {
+	h, root := piHarness(t, true, "")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	writeReport(t, dir, 1, doneReport)
+	h.ctl.Calls, h.ctl.WaitStatus = nil, ""
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "completed"}, {Status: "active"}}
+	note := filepath.Join(t.TempDir(), "findings.md")
+	if err := os.WriteFile(note, []byte("fix it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.out.Reset()
+	if code := runApply(h, "send", dir, note); code != 0 {
+		t.Fatalf("send exit %d: %s", code, h.err)
+	}
+	prompt := filepath.Join(dir, "rounds", "2", "prompt.md")
+	assertCalls(t, h.ctl,
+		agtermtest.Call{Method: "Wait", Args: []string{"COMP-1", "completed,blocked,idle", "10m0s"}},
+		agtermtest.Call{Method: "Type", Args: []string{"COMP-1", "Read " + prompt + " and follow it.\r"}},
+		agtermtest.Call{Method: "Wait", Args: []string{"COMP-1", "active", "10s"}},
+		agtermtest.Call{Method: "Rename", Args: []string{"COMP-1", "add-auth · pi-apply r2"}},
+	)
+	if h.out.String() != `{"round":2,"started":true}`+"\n" {
+		t.Errorf("stdout = %q", h.out)
+	}
+}

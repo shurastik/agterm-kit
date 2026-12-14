@@ -2,6 +2,7 @@ package harness
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/shurastik/agterm-kit/internal/config"
@@ -9,7 +10,7 @@ import (
 
 // Env is the environment change a worker needs on top of the caller's: the
 // variables to set, in a fixed order, as NAME=value, and the names to remove.
-// It is empty for a worker with no provider.
+// It is empty for a worker with no provider and no context budget.
 type Env struct {
 	Set   []string
 	Unset []string
@@ -32,10 +33,25 @@ var claudeBackendSelectors = []string{
 	"ANTHROPIC_UNIX_SOCKET",
 }
 
-// ProviderEnv is the environment of w's provider: the Anthropic endpoint
+// claudeCompactWindow is the variable that sets the context size at which
+// Claude Code compacts; it wins over the autoCompactWindow setting.
+const claudeCompactWindow = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+// WorkerEnv is the environment of w: its provider's variables and, for a claude
+// worker with a max_context, the compaction window. The values override the
+// caller's. A codex worker takes its budget as a flag (codexContextFlags).
+func WorkerEnv(w config.Worker) Env {
+	e := providerEnv(w)
+	if w.Harness == config.Claude && w.MaxContext != 0 {
+		e.Set = append(e.Set, claudeCompactWindow+"="+strconv.FormatInt(w.MaxContext, 10))
+	}
+	return e
+}
+
+// providerEnv is the environment of w's provider: the Anthropic endpoint
 // variables for a claude worker on ollama, CODEX_OSS_BASE_URL for a codex one,
-// nothing for a worker with no provider. The values override the caller's.
-func ProviderEnv(w config.Worker) Env {
+// nothing for a worker with no provider.
+func providerEnv(w config.Worker) Env {
 	if w.Provider != config.Ollama {
 		return Env{}
 	}
@@ -83,6 +99,15 @@ func (e Env) Apply(environ []string) []string {
 		}
 	}
 	return append(out, e.Set...)
+}
+
+// codexContextFlags sets the size at which codex compacts; they come after the
+// user's extra_args.
+func codexContextFlags(w config.Worker) []string {
+	if w.MaxContext == 0 {
+		return nil
+	}
+	return []string{"-c", "model_auto_compact_token_limit=" + strconv.FormatInt(w.MaxContext, 10)}
 }
 
 // codexProviderFlags selects the local provider; they come after the user's

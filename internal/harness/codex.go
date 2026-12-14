@@ -22,8 +22,8 @@ func NewCodex(rt Runtime) *Codex { return &Codex{Bin: "codex", rt: rt} }
 
 func (c *Codex) Name() string { return config.Codex }
 
-// codexTuning is the model, effort and extra arguments of w, then the
-// provider flags.
+// codexTuning is the model, effort and extra arguments of w, then the context
+// budget and the provider flags.
 func codexTuning(w config.Worker) []string {
 	var args []string
 	if w.Model != "" {
@@ -33,6 +33,7 @@ func codexTuning(w config.Worker) []string {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", w.Effort))
 	}
 	args = append(args, w.ExtraArgs...)
+	args = append(args, codexContextFlags(w)...)
 	return append(args, codexProviderFlags(w)...)
 }
 

@@ -202,13 +202,13 @@ func TestParseFlag(t *testing.T) {
 		"claude:a@b":     {Claude, "", "a@b"},
 	}
 	for in, want := range ok {
-		h, p, m, err := ParseFlag("--applier", in)
+		h, p, m, err := ParseFlag(Applier, in)
 		if err != nil || h != want[0] || p != want[1] || m != want[2] {
 			t.Errorf("%q: %q %q %q %v", in, h, p, m, err)
 		}
 	}
 	for _, in := range []string{"gemini", "claude:", "", ":x", "codex:a\nb", "claude@:m", "claude@lmstudio:m", "claude@ollama:", "@ollama:m", "claude@ollama@x:m"} {
-		_, _, _, err := ParseFlag("--applier", in)
+		_, _, _, err := ParseFlag(Applier, in)
 		if err == nil || !strings.Contains(err.Error(), "--applier") || !strings.Contains(err.Error(), "claude") || !strings.Contains(err.Error(), "ollama") {
 			t.Errorf("%q: err = %v", in, err)
 		}

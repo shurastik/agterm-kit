@@ -23,10 +23,36 @@ const (
 const (
 	Claude = "claude"
 	Codex  = "codex"
+	// Pi is the pi coding agent: an applier only, on provider ollama only.
+	Pi = "pi"
 )
 
-// Harnesses lists the supported harnesses.
-var Harnesses = []string{Claude, Codex}
+// Harnesses lists the supported harnesses, ReviewerHarnesses those agk can run
+// read-only, as a reviewer has to be.
+var (
+	Harnesses         = []string{Claude, Codex, Pi}
+	ReviewerHarnesses = []string{Claude, Codex}
+)
+
+func harnessesOf(role string) []string {
+	if role == Reviewer {
+		return ReviewerHarnesses
+	}
+	return Harnesses
+}
+
+// The smallest max_context: MinContext for any harness (below it a worker
+// would compact every turn), ClaudeMinContext for claude, whose
+// CLAUDE_CODE_AUTO_COMPACT_WINDOW is raised to 100k when smaller (measured
+// with Claude Code 2.1.346).
+const (
+	MinContext       = 32768
+	ClaudeMinContext = 100000
+)
+
+func piReviewer(where string) error {
+	return fmt.Errorf("%s: pi is an applier only; the reviewer is %s", where, strings.Join(ReviewerHarnesses, " or "))
+}
 
 // Providers.
 const (
@@ -49,6 +75,11 @@ type Layer struct {
 	Worktree       *bool     `toml:"worktree"`
 	// SandboxDomains are the applier's extra network hosts (provider ollama).
 	SandboxDomains *[]string `toml:"sandbox_domains"`
+	// MaxContext is the context size, in tokens, at which the harness starts
+	// compacting.
+	MaxContext *int64 `toml:"max_context"`
+	// Unsandboxed lets the applier run a harness without a sandbox.
+	Unsandboxed *bool `toml:"unsandboxed"`
 }
 
 // File is a parsed config file.
@@ -111,8 +142,11 @@ func LoadFile(path string) (*File, error) {
 }
 
 func (l *Layer) validate(role string) error {
-	if l.Harness != nil && !slices.Contains(Harnesses, *l.Harness) {
-		return fmt.Errorf("%s.harness: unknown harness %q (want %s)", role, *l.Harness, strings.Join(Harnesses, " or "))
+	if role == Reviewer && l.Harness != nil && *l.Harness == Pi {
+		return piReviewer(role + ".harness")
+	}
+	if l.Harness != nil && !slices.Contains(harnessesOf(role), *l.Harness) {
+		return fmt.Errorf("%s.harness: unknown harness %q (want %s)", role, *l.Harness, strings.Join(harnessesOf(role), " or "))
 	}
 	if l.Provider != nil && !slices.Contains(Providers, *l.Provider) {
 		return fmt.Errorf("%s.provider: unknown provider %q (want %s)", role, *l.Provider, strings.Join(Providers, " or "))
@@ -131,12 +165,18 @@ func (l *Layer) validate(role string) error {
 		if role != Applier {
 			return fmt.Errorf("%s.permission_mode: only the applier has a permission mode", role)
 		}
-		if l.Harness != nil && *l.Harness == Codex {
-			return fmt.Errorf("%s.permission_mode: a codex applier has no permission mode", role)
+		if l.Harness != nil && *l.Harness != Claude {
+			return fmt.Errorf("%s.permission_mode: a %s applier has no permission mode", role, *l.Harness)
 		}
 	}
 	if l.Worktree != nil && role != Applier {
 		return fmt.Errorf("%s.worktree: only the applier has a worktree mode", role)
+	}
+	if l.Unsandboxed != nil && role != Applier {
+		return fmt.Errorf("%s.unsandboxed: only the applier can run unsandboxed", role)
+	}
+	if l.MaxContext != nil && *l.MaxContext <= 0 {
+		return fmt.Errorf("%s.max_context: %d is not a positive number of tokens", role, *l.MaxContext)
 	}
 	for key, v := range map[string]*string{"harness": l.Harness, "provider": l.Provider, "model": l.Model, "effort": l.Effort, "permission_mode": l.PermissionMode} {
 		if v != nil {

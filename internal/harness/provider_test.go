@@ -23,8 +23,8 @@ func claudeOllama(model string) config.Worker {
 	return config.Worker{Harness: config.Claude, Provider: config.Ollama, Model: model, Endpoint: "http://gpu:11434", PermissionMode: "acceptEdits"}
 }
 
-func TestProviderEnvClaudeOnOllama(t *testing.T) {
-	got := ProviderEnv(claudeOllama("inkling-2-mini"))
+func TestWorkerEnvClaudeOnOllama(t *testing.T) {
+	got := WorkerEnv(claudeOllama("inkling-2-mini"))
 	want := []string{
 		"ANTHROPIC_BASE_URL=http://gpu:11434",
 		"ANTHROPIC_AUTH_TOKEN=ollama",
@@ -43,24 +43,24 @@ func TestProviderEnvClaudeOnOllama(t *testing.T) {
 	}
 }
 
-func TestProviderEnvDefaultEndpoint(t *testing.T) {
+func TestWorkerEnvDefaultEndpoint(t *testing.T) {
 	w := claudeOllama("m")
 	w.Endpoint = ""
-	if got := ProviderEnv(w).Set[0]; got != "ANTHROPIC_BASE_URL=http://localhost:11434" {
+	if got := WorkerEnv(w).Set[0]; got != "ANTHROPIC_BASE_URL=http://localhost:11434" {
 		t.Fatalf("base url = %q", got)
 	}
 }
 
-func TestProviderEnvCodexOnOllama(t *testing.T) {
-	got := ProviderEnv(config.Worker{Harness: config.Codex, Provider: config.Ollama, Model: "qwen3.8:27b-mlx", Endpoint: "http://gpu:11434"})
+func TestWorkerEnvCodexOnOllama(t *testing.T) {
+	got := WorkerEnv(config.Worker{Harness: config.Codex, Provider: config.Ollama, Model: "qwen3.8:27b-mlx", Endpoint: "http://gpu:11434"})
 	if !reflect.DeepEqual(got.Set, []string{"CODEX_OSS_BASE_URL=http://gpu:11434/v1"}) || len(got.Unset) != 0 {
 		t.Fatalf("env = %+v", got)
 	}
 }
 
-func TestProviderEnvNativeWorkerIsEmpty(t *testing.T) {
+func TestWorkerEnvNativeWorkerIsEmpty(t *testing.T) {
 	for _, h := range []string{config.Claude, config.Codex} {
-		got := ProviderEnv(config.Worker{Harness: h, Model: "m", Endpoint: "http://stale:1"})
+		got := WorkerEnv(config.Worker{Harness: h, Model: "m", Endpoint: "http://stale:1"})
 		if len(got.Set) != 0 || len(got.Unset) != 0 {
 			t.Errorf("%s: env = %+v", h, got)
 		}
@@ -68,9 +68,9 @@ func TestProviderEnvNativeWorkerIsEmpty(t *testing.T) {
 }
 
 // both roles of a claude worker on ollama get the same environment
-func TestProviderEnvIsRoleIndependent(t *testing.T) {
+func TestWorkerEnvIsRoleIndependent(t *testing.T) {
 	w := claudeOllama("m")
-	if !reflect.DeepEqual(ProviderEnv(w), ProviderEnv(w)) {
+	if !reflect.DeepEqual(WorkerEnv(w), WorkerEnv(w)) {
 		t.Fatal("not deterministic")
 	}
 }
@@ -167,7 +167,7 @@ func TestNoProviderArgvUnchanged(t *testing.T) {
 
 // stream: the provider's variables override the caller's, and the backend
 // selectors are dropped.
-func TestStreamAppliesProviderEnvironment(t *testing.T) {
+func TestStreamAppliesWorkerEnvironment(t *testing.T) {
 	f := &fakeExec{stdout: `{"type":"result","is_error":false,"result":"done"}` + "\n"}
 	rt := Runtime{Exec: f.run, Now: fixedNow, Environ: func() []string {
 		return []string{"PATH=/bin", "ANTHROPIC_API_KEY=sk-real", "ANTHROPIC_BASE_URL=https://api.example",

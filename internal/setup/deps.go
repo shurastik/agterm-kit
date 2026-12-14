@@ -10,8 +10,9 @@ import (
 var Required = []string{"git", "codex", "claude", "openspec"}
 
 // Optional tools on PATH: the workflow skips their step when they are missing
-// (revdiff: the user's file review in agk-propose).
-var Optional = []string{"revdiff"}
+// (revdiff: the user's file review in agk-propose) or needs them only when a
+// worker is configured to use them (pi: a pi applier).
+var Optional = []string{"revdiff", "pi"}
 
 func planDeps(c Config) []Action {
 	var acts []Action

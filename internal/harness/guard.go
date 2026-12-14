@@ -99,6 +99,15 @@ var (
 		"--allow-dangerously-skip-permissions", "--add-dir"}
 	codexProviderForbiddenLong  = []string{"--model", "--oss", "--local-provider", "--profile"}
 	codexProviderForbiddenShort = []string{"-m", "-p"}
+	// piForbiddenLong and piForbiddenShort would change a pi worker's model, endpoint, credentials,
+	// configuration, session, resources, trust, system prompt, instruction
+	// files or output mode.
+	piForbiddenLong = []string{"--model", "--provider", "--api-key", "--models", "--agent-dir", "--session",
+		"--session-id", "--session-dir", "--continue", "--resume", "--fork", "--no-session", "--extension",
+		"--approve", "--skill", "--prompt-template", "--system-prompt", "--append-system-prompt",
+		"--no-context-files", "--mode", "--print"}
+	// -nc drops AGENTS.md and CLAUDE.md, and no flag turns them back on.
+	piForbiddenShort = []string{"-c", "-r", "-e", "-a", "-p", "-nc"}
 )
 
 // CheckProviderArgs refuses extra_args of a worker with a provider that change
@@ -135,6 +144,16 @@ func CheckProviderArgs(role string, w config.Worker) error {
 			}
 			if key := codexConfigKey(w.ExtraArgs, i); strings.HasPrefix(key, "model_provider") {
 				return refuse(fmt.Sprintf("the %q override", key))
+			}
+		}
+	case config.Pi:
+		for _, a := range w.ExtraArgs {
+			// "--" ends pi's option parsing: agk's settings after it would be
+			// read as messages.
+			if a == "--" || matchLong(a, piForbiddenLong) || slices.ContainsFunc(piForbiddenShort, func(s string) bool {
+				return strings.HasPrefix(a, s)
+			}) {
+				return refuse(fmt.Sprintf("%q", a))
 			}
 		}
 	}

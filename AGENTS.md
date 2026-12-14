@@ -8,7 +8,8 @@ agterm-kit (`agk`) is a Go CLI that wires coding-agent workflows into [agterm](h
 companions through `agtermctl`. It runs two workers next to the main agent session, each in its own
 visible terminal companion:
 
-- the **applier** (`agk apply`): an interactive, autonomous claude or codex session that implements
+- the **applier** (`agk apply`): an interactive, autonomous claude, codex or pi session (pi: on
+  Ollama only, unsandboxed, with `[applier] unsandboxed = true`) that implements
   an OpenSpec change and later fixes findings it is sent, reporting each round in a file;
 - the **reviewer** (`agk review`): a read-only codex or claude review of the diff with structured
   findings. In agterm it is an interactive harness session you can talk to: it writes its findings to
@@ -120,8 +121,8 @@ decisions and stops before `/agk-archive`).
 |------|---------|
 | `cmd/agk/` | CLI entry point and subcommands |
 | `internal/agterm/` | `Ctl` interface over `agtermctl` (exec + `--json`: companions, status, info, wait, type, text) and a fake for tests |
-| `internal/config/` | Worker configuration: TOML layers, flags (`HARNESS[@PROVIDER][:MODEL]`), resolution with per-key sources; worker identity is (harness, provider); `provider` (`ollama`), `sandbox_domains`, the Ollama endpoint normalization |
-| `internal/harness/` | `Driver` per harness (claude, codex): interactive applier and reviewer argv, headless applier turn, structured inline review turn; reviewer `extra_args` guard; provider layer (`ProviderEnv`: variables to set and remove, codex `--oss` flags; `CheckProviderArgs`); event-stream rendering; `RunStreaming` |
+| `internal/config/` | Worker configuration: TOML layers, flags (`HARNESS[@PROVIDER][:MODEL]`), resolution with per-key sources; worker identity is (harness, provider); `provider` (`ollama`), `sandbox_domains`, `max_context` (with per-harness minimum), `unsandboxed`, the Ollama endpoint normalization |
+| `internal/harness/` | `Driver` per harness (claude, codex, pi): interactive applier and reviewer argv, headless applier turn, structured inline review turn; reviewer `extra_args` guard; worker environment (`WorkerEnv`: provider variables to set and remove, claude's compaction window; codex `--oss` and compaction flags; `CheckProviderArgs`); event-stream rendering; `RunStreaming` |
 | `internal/worktree/` | Real-git operations of worktree mode (`Git`): locate the main checkout and `.worktrees/<change>`, pull `--ff-only`, plan commit through a pathspec, `worktree add` with `branch.<change>.agkBase`, status, archived-on-branch, rebase with abort, ff-only merge, remove, `branch -d`; tested on temporary repositories with a bare `origin` |
 | `internal/rundir/` | `.agk/<kind>/<run>/` directories: numbering, rounds, `worker.json` |
 | `internal/apply/` | Applier prompts and rules, round report validation, wait decision, openspec state |
@@ -131,7 +132,7 @@ decisions and stops before `/agk-archive`).
 | `internal/setup/` | `agk setup`: skills dir resolution, link/ignore/dependency plan, apply |
 | `internal/termsafe/` | Keeps untrusted model output from driving a terminal: control characters and bidi overrides become visible escapes |
 | `internal/buildinfo/` | `Version`, stamped with `-ldflags -X` at release |
-| `assets/` | Embedded files: review schema and prompts (incl. the fix-up prompt), applier prompts and rules, claude deny settings, reviewer tool list |
+| `assets/` | Embedded files: review schema and prompts (incl. the fix-up prompt), applier prompts and rules, claude deny settings, reviewer tool list, pi status extension |
 | `skills/` | Agent skills (`agk-*`) telling Claude Code and Codex how to use `agk`; shipped as `share/agk/skills/` |
 | `packaging/` | Homebrew formula template rendered into the `shurastik/homebrew-tap` repo |
 | `scripts/` | `release.sh`: tag a version and bump the tap formula; `eval-skills.sh`: run the skill evals |
@@ -155,6 +156,9 @@ reviewer's only writable directory `out/` (it writes `out/<k>.json`) and, for cl
 - Worker state lives on disk (`worker.json`, `round`, `rounds/<k>/result.json`, `report.json` or the
   reviewer's `out/<k>.json`); agterm status is only the wake-up signal. A run is pinned to the
   configuration it started with.
+- A pi applier run holds pi's whole configuration in `<run>/pi/` (`--agent-dir`): `models.json`,
+  `settings.json`, agk's status extension `agk-status.ts` and `sessions/`; pi exits 0 in
+  `--mode json` even when the model never answered, so a headless round reads the last reply.
 - A claude applier's settings carry two agk hooks (hidden `agk apply hook turn|stop <run>`) that record
   `<run>/turn.json` (round, `running`/`stopped`, in-flight counts). The round comes from the kickoff
   line the applier received, never from `<run>/round` (`agk apply send` moves that from outside). The

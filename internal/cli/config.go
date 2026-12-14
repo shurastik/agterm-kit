@@ -77,11 +77,13 @@ type shownWorker struct {
 	PermissionMode *string           `json:"permission_mode,omitempty"`
 	Worktree       *bool             `json:"worktree,omitempty"`
 	SandboxDomains *[]string         `json:"sandbox_domains,omitempty"`
+	MaxContext     int64             `json:"max_context,omitempty"`
+	Unsandboxed    *bool             `json:"unsandboxed,omitempty"`
 	Sources        map[string]string `json:"sources"`
 }
 
 func show(w config.Worker, src map[string]string) shownWorker {
-	s := shownWorker{Harness: w.Harness, Provider: w.Provider, Model: w.Model, Effort: w.Effort, ExtraArgs: w.ExtraArgs, Sources: src}
+	s := shownWorker{Harness: w.Harness, Provider: w.Provider, Model: w.Model, Effort: w.Effort, ExtraArgs: w.ExtraArgs, MaxContext: w.MaxContext, Sources: src}
 	if s.ExtraArgs == nil {
 		s.ExtraArgs = []string{}
 	}
@@ -92,6 +94,10 @@ func show(w config.Worker, src map[string]string) shownWorker {
 	if _, ok := src["worktree"]; ok {
 		wt := w.Worktree
 		s.Worktree = &wt
+	}
+	if _, ok := src["unsandboxed"]; ok {
+		u := w.Unsandboxed
+		s.Unsandboxed = &u
 	}
 	if _, ok := src["sandbox_domains"]; ok {
 		d := w.SandboxDomains

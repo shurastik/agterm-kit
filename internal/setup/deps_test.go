@@ -90,3 +90,15 @@ func TestDepsMissingRevdiffIsOptional(t *testing.T) {
 		t.Fatalf("%+v, want optional missing", a)
 	}
 }
+
+func TestDepsPiIsOptional(t *testing.T) {
+	onPath := map[string]bool{"git": true, "codex": true, "claude": true, "openspec": true, "agtermctl": true}
+	a := byPath(planDeps(depsCfg(onPath, nil, nil)))["pi"]
+	if a.Kind != KindMissing || !a.Optional || a.Failed() {
+		t.Fatalf("%+v, want optional missing", a)
+	}
+	onPath["pi"] = true
+	if a := byPath(planDeps(depsCfg(onPath, nil, nil)))["pi"]; a.Kind != KindFound || a.Target != "/bin/pi" {
+		t.Fatalf("%+v, want found", a)
+	}
+}

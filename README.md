@@ -12,7 +12,8 @@ companion in [agterm](https://agterm.app) (a native macOS terminal):
   is a live Claude Code or Codex session you can watch and talk to; its harness sandbox lets it
   write only its findings file.
 
-Both can be Claude Code or Codex. You keep working in your main session; `agk` is the glue that
+Both can be Claude Code or Codex; the applier can also be
+[pi](#the-pi-applier) on a local model. You keep working in your main session; `agk` is the glue that
 starts the workers, waits for their results and hands findings back. Outside agterm the workers run
 inline in the foreground instead.
 
@@ -24,7 +25,7 @@ inline in the foreground instead.
    v
 +--------------------+   agk apply start / wait / send   +--------------------+
 |    main session    | --------------------------------> |  applier companion |
-| (Claude Code/Codex)|   implements the change, test     | claude or codex    |
+| (Claude Code/Codex)|   implements the change, test     | claude, codex, pi  |
 |                    | <-------------------------------- | writes a report    |
 |                    |   round report: done | blocked    +--------------------+
 |                    |
@@ -82,10 +83,12 @@ archived into the project's specs.
   `--no-daemon`, which that release introduced, and an older codex exits on the unknown flag.
 - [`revdiff`](https://github.com/umputun/revdiff), optional: `/agk-propose` uses it for your pass
   over the plan and skips that step without it.
+- [`pi`](https://pi.dev) (the pi coding agent, `@earendil-works/pi-coding-agent`), optional: only for
+  a [pi applier](#the-pi-applier) on a local model. agk was built and checked against pi 1.8.0.
 
 `agk setup` checks these. `git`, `codex`, `claude` and `openspec` are required: when one is missing
-`agk setup` exits 1, after it has already linked the skills. `agtermctl` and `revdiff` are reported
-as optional. That check is stricter than what a run needs: a run only starts the harnesses its
+`agk setup` exits 1, after it has already linked the skills. `agtermctl`, `revdiff` and `pi` are
+reported as optional. That check is stricter than what a run needs: a run only starts the harnesses its
 workers are configured with (the applier is `claude` and the reviewer `codex` by default, see
 [Configuration](#configuration)), so the other CLI is needed to make `agk setup` pass, not to run a
 worker. Codex 0.156.0 is the only minimum version the README names; no other version is verified.
@@ -456,7 +459,7 @@ Which harness, model and options each worker runs with comes from, strongest fir
 
 ```toml
 [applier]
-harness = "claude"             # claude | codex
+harness = "claude"             # claude | codex | pi (pi: applier only, on Ollama)
 provider = "ollama"            # optional; unset: the harness's own service (see "Local models")
 model = "claude-sonnet-5-5"    # optional; the harness default otherwise (required with a provider)
 effort = "high"                # optional
@@ -464,10 +467,13 @@ permission_mode = "auto"       # claude applier only; default auto (acceptEdits 
 extra_args = ["--add-dir", "../shared"]
 worktree = false               # applier only; default false: implement in a git worktree
 sandbox_domains = []           # claude applier on Ollama only; extra hosts its sandbox may reach
+max_context = 200000           # optional; tokens at which the harness starts compacting
+unsandboxed = false            # applier only; default false: allow a harness with no sandbox (pi)
 
 [reviewer]
-harness = "codex"
+harness = "codex"              # claude | codex
 model = "gpt-5.5"
+max_context = 100000
 ```
 
 Only the tables `[applier]` and `[reviewer]` and the keys above are accepted; anything else is an
@@ -476,6 +482,27 @@ error. Values must not contain a backslash or a line break. `permission_mode` ex
 [worktree mode](#worktree-mode) for `agk apply start` (the flags `--worktree` and `--no-worktree`
 override it for one run). It defaults to `false`, so nothing changes until you set it; put
 `worktree = true` in `~/.config/agk/config.toml` to have it in every repository.
+
+`max_context` (both tables) and `unsandboxed` (`[applier]` only) are set in config files only; no
+flag sets them.
+
+- **`max_context`** is a whole number of tokens, unset by default: the context size at which the
+  worker's harness starts compacting the conversation. It is a compaction trigger, **not a hard
+  limit**: no harness rejects or cuts a larger request. agk passes it to each harness's own setting,
+  and each keeps its own margin:
+
+  | Harness | How agk passes it | Compaction starts |
+  |---|---|---|
+  | `claude` | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=N` in the worker's environment, over your own value | before N |
+  | `codex` | `-c model_auto_compact_token_limit=N`, after `extra_args` | at N |
+  | `pi` | the context window and compaction settings of the run's pi configuration | at 3N/4 |
+
+  The smallest value is 32768, and 100000 for a `claude` worker: Claude Code raises anything below
+  100k to 100k, so agk refuses it instead of letting it be changed silently. Without `max_context`
+  agk sets nothing and each harness keeps its defaults.
+- **`unsandboxed`** is a boolean, default `false`: your consent to run an applier harness that has no
+  sandbox and no permission prompts, which today means [`pi`](#local-models-ollama). It has no effect
+  on a `claude` or `codex` applier.
 
 `agk config` prints the resolved settings of both workers as JSON, with the source of every value
 (`flag`, a file path or `default`), so you can see which layer won:
@@ -499,14 +526,17 @@ The last one prints (with nothing configured in files):
     "permission_mode": "acceptEdits",
     "worktree": false,
     "sandbox_domains": [],
+    "unsandboxed": false,
     "sources": {
       "effort": "default",
       "extra_args": "default",
       "harness": "flag",
+      "max_context": "default",
       "model": "flag",
       "permission_mode": "default",
       "provider": "flag",
       "sandbox_domains": "default",
+      "unsandboxed": "default",
       "worktree": "default"
     }
   },
@@ -520,6 +550,7 @@ The last one prints (with nothing configured in files):
       "effort": "default",
       "extra_args": "default",
       "harness": "default",
+      "max_context": "default",
       "model": "default",
       "provider": "default"
     }
@@ -527,14 +558,17 @@ The last one prints (with nothing configured in files):
 }
 ```
 
+`max_context` is printed with the other keys only when it is set.
+
 Two things to know:
 
 - **Switching the harness or the provider drops the options of the other one.** A layer that sets
   `harness` or `provider` to a different value than the one below it discards `model`, `effort`,
-  `extra_args` and `sandbox_domains` set by the lower layers (and `permission_mode` when the new
+  `extra_args`, `max_context` and `sandbox_domains` set by the lower layers (and `permission_mode` when the new
   worker is not a `claude` applier, or when it changes between Ollama and the harness's own
   service, whose defaults differ). Set `harness` and `provider` together with the options they
-  should keep in the same layer. `worktree` is not tied to a worker and survives the switch.
+  should keep in the same layer. `worktree` and `unsandboxed` are not tied to a worker and survive
+  the switch.
 - **`--applier` and `--reviewer` take `harness[@provider][:model]` and nothing else.** `--reviewer
   codex:gpt-5.5` sets the harness and the model; effort, `extra_args` and `permission_mode` come
   from a config file. The model is everything after the first `:`, so tags keep theirs:
@@ -550,8 +584,8 @@ the same model on the same provider behind two harnesses: such a review is not i
 ### Local models (Ollama)
 
 `provider = "ollama"` (or `@ollama` in a role flag) runs a worker on a model served by
-[Ollama](https://ollama.com), for either role and either harness, without wiring any variable by
-hand:
+[Ollama](https://ollama.com), for either role and either of `claude` and `codex` (and for
+[a pi applier](#the-pi-applier)), without wiring any variable by hand:
 
 ```toml
 [applier]
@@ -615,6 +649,64 @@ agk review start --reviewer codex@ollama:qwen3.8:27b-mlx
   `--local-provider`, `-p`, `--profile` and `-c` keys starting with `model_provider`. A worker with
   no provider keeps all of them.
 
+#### The pi applier
+
+`claude` spends tens of thousands of tokens on its own system prompt and tools before it reads
+anything; [pi](https://pi.dev)'s is a few thousand, so under the same `max_context` an applier on pi
+compacts less often. pi runs as an applier only, and only on Ollama:
+
+```toml
+[applier]
+harness = "pi"
+provider = "ollama"
+model = "inkling-2-mini:26b-a5b-nvfp4"
+unsandboxed = true      # required, in a config file: see the warning below
+max_context = 60000     # optional
+```
+
+```bash
+agk apply start add-auth
+```
+
+`--applier pi@ollama:<model>` picks pi for one run. From another harness or provider that is a
+switch, which drops a `max_context` set for them (see [Configuration](#configuration)), so set
+`harness` and `provider` next to `max_context` to keep it.
+
+> **Warning: a pi applier has no sandbox.** pi has no sandbox and asks no permission: every command
+> the model runs, runs with your permissions. A confused or prompt-injected model can read your
+> credentials, delete your files or reach the network, and agk's deny rules (no commit, push or
+> history rewrite) do not apply to it either; only the applier's written rules ask it not to. agk
+> therefore starts it only with `unsandboxed = true` in the `[applier]` table of a config file (there
+> is no flag), and otherwise `agk apply start` exits 1 before it creates anything.
+
+- **What agk passes.** pi runs with `--agent-dir <run>/pi`, a configuration agk writes into the run
+  directory: the Ollama provider with the run's endpoint (`<endpoint>/v1`) and your model, the
+  settings, and agk's own extension, which sets the companion's agent status. agk also passes a
+  session kept in `<run>/pi/sessions/`, the applier rules (appended to pi's system prompt), `effort`
+  as `--thinking`, and your `extra_args` before its own mandatory flags.
+- **What it does not load.** Your `~/.pi/agent` is not used at all (credentials, settings, models,
+  packages, extensions, skills, prompt templates, trust decisions), and neither are the repository's
+  `.pi/` resources. pi starts with `--no-extensions`, `--no-skills`, `--no-prompt-templates`,
+  `--no-approve` and `--offline`.
+- **Instruction files.** pi reads one instruction file per directory, `AGENTS.md` before
+  `CLAUDE.md`, so when the root has both, agk adds `CLAUDE.md` to the system prompt.
+- **Context.** With `max_context` N, the model's context window is N and pi's compaction reserve and
+  kept recent tail are N/4 each, so pi starts compacting at 3N/4 (45000 for 60000). `max_context` is
+  a compaction trigger, not a hard limit: agk does not bound the summaries pi writes, so long
+  summaries can make pi compact again on the next turn, or even leave the context above N, in which
+  case pi sends it whole. When that happens, raise `max_context`. Without `max_context` pi keeps its
+  own window and compaction defaults.
+- **`extra_args` that reroute it are refused**: `--model`, `--provider`, `--api-key`, `--models`,
+  `--agent-dir`, `--session`, `--session-id`, `--session-dir`, `--continue`, `-c`, `--resume`, `-r`,
+  `--fork`, `--no-session`, `--extension`, `-e`, `--approve`, `-a`, `--skill`, `--prompt-template`,
+  `--system-prompt`, `--append-system-prompt`, `--no-context-files`, `-nc`, `--mode`, `--print`,
+  `-p` and the bare `--`. Others, such as `--tools`, pass through.
+- **Rounds.** Inside agterm it runs interactively in a companion `<change> · pi-apply r<k>`, and
+  `agk apply send` types into the same session. It is never reported as waiting for a permission.
+  Outside agterm each round runs in the foreground in the same session.
+- **No pi reviewer**: agk cannot make pi read-only, so `[reviewer] harness = "pi"` and
+  `--reviewer pi…` are errors.
+
 Things to know about local models:
 
 - Set `OLLAMA_CONTEXT_LENGTH` to 64k (`65536`) or more on the server: Ollama's default context is
@@ -623,6 +715,27 @@ Things to know about local models:
   round-report protocol; a round without a valid report ends as `needs-human`. `agk apply wait` and
   `agk review wait` keep their timeouts.
 - `effort` is passed through unchanged; a non-Anthropic model may ignore it.
+
+**Keep the context below your machine's memory cliff.** A harness sends a prompt that only grows,
+and Ollama answers fast as long as it can reuse the cached prefix of the previous request. When the
+context outgrows the memory left for those caches, Ollama drops them and every request reads the
+whole context again. On a 36 GiB Mac with `inkling-2-mini:26b-a5b-dflash2-nvfp4` the cliff was at
+about 67k tokens: below it almost every request took 5-40 s, above it each one took 4-6 minutes.
+
+To see whether you are past it, look at `~/.ollama/logs/server.log` while a worker runs: a line like
+`cache miss … matched=129024 cached=0`, repeated on request after request, means the prefix matched
+but nothing was cached, so the whole context is read every time. The size at which those lines start
+is your cliff. Set `max_context` below it, so the harness compacts first:
+
+```toml
+[applier]
+harness = "codex"
+provider = "ollama"
+model = "inkling-2-mini:26b-a5b-nvfp4"
+max_context = 60000
+```
+
+A `claude` worker cannot go below 100000, so where the cliff is lower than that, use `codex` or `pi`.
 
 ## Development
 

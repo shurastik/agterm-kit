@@ -48,20 +48,24 @@ where that leaves too little room.
 
 ### D2 The extension reports, agk decides
 
-The extension stays a thin adapter: it counts `turn_end` events since the last compaction and, on
-`session_compact`, runs `agk apply hook compaction <run> <turns> <summary-chars>` with `pi.exec`
-and awaits it. The decision lives in Go (`internal/apply`), where it is unit tested like every
+The extension stays a thin adapter: it counts `turn_end` events since the last compaction,
+remembers the text of the last `input` event that names a round prompt (`rounds/<k>/prompt.md`),
+and, on `session_compact`, runs `agk apply hook compaction <run> <turns> <summary-chars>
+<kickoff>` with `pi.exec` (argv, no shell) and awaits it. The decision lives in Go (`internal/apply`), where it is unit tested like every
 other outcome rule; the TypeScript has no test runner in this repo. The run directory reaches the
 extension the way the agk path does: `piConfig` substitutes a second placeholder, `__AGK_RUN__`,
 JSON-encoded.
 
 The hook:
-- reads the current round k from `<run>/round` (a compaction happens inside a turn; `agk apply
-  send` moves the round only once the turn is over, so the file names the round the turn belongs
-  to);
+- takes the round k from the kickoff text, with the same exact match the claude turn hooks use
+  (`kickoffRound`: the trimmed text is exactly `Read <run>/rounds/<k>/prompt.md and follow it.`),
+  never from `<run>/round`: `agk apply send` publishes round k+1 (`initRound`) before it waits for
+  round k's turn to end, so a compaction that finishes round k while a send waits would land in
+  k+1. Text that is not a kickoff line of this run makes the hook record nothing and print nothing;
 - appends `{"turns":T,"summary_chars":S}` to `<run>/rounds/<k>/compactions.jsonl`;
 - decides a loop from the round's records and the run's `max_context` N (from `worker.json`):
-  the last 3 records each have `turns` <= 2, or the newest has `summary_chars` >= N (about N/4
+  the last 3 records each have `turns` <= 3 and their `summary_chars` do not decrease (each
+  at least the one before it), or the newest has `summary_chars` >= N (about N/4
   tokens at 4 characters a token: the summary alone fills the room the tail is kept for). Without
   `max_context` only the first rule applies;
 - on a loop writes `<run>/rounds/<k>/compaction-loop` (a small JSON object naming the rule) and
@@ -69,7 +73,15 @@ The hook:
 - always exits 0 and never fails pi: a missing or bad run dir prints nothing.
 
 Numbers: in the ctf run the loop compacted every 1-2 turns; in the healthy games-tracker run
-compactions were several turns apart. Three in a row at <= 2 turns stops a loop after about six
+compactions were several turns apart. This change's own first pi applier run (75000, round 1 of
+`20261215-083444`) looped for two hours without writing a file: from its sixth compaction on they came 4, 3, 3, 3, 5,
+3, 3, 3, 1, 2, 1, 1, 1 turns apart, every turn re-reading whole files. A limit of 2 would have
+stopped it only after 1 h 40 min, a limit of 3 after about 50 minutes. The turn limit alone is not
+enough: change `keep-mac-awake-during-runs`'s pi applier (75000, `20261215-065742`) finished all
+its tasks, yet three of its compactions came 3, 3 and 2 turns apart; there the model shrank its
+summary at the third (52155, 55304, then 25336 characters) and the run recovered (10, 5, 17 turns
+after). In both loops the summary grew at every compaction (42361, 44493, 45948 at the point a
+limit of 3 fires; 7k to 95k in the ctf run). So a loop also needs a summary that does not shrink. Three in a row at <= 3 turns stops a loop after about nine
 turns and two wasted summaries more than now, and does not fire on one large file read.
 
 ### D3 On `stop` the extension aborts; the wait reports `compaction-loop`

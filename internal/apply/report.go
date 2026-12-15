@@ -72,6 +72,11 @@ const (
 	ReasonAPIError = "api-error"
 )
 
+// ReasonCompactionLoop marks the needs-human outcome of a round whose pi
+// applier was stopped in a compaction loop (the round holds
+// CompactionLoopFile).
+const ReasonCompactionLoop = "compaction-loop"
+
 // Decide maps round k's report (nil when absent), the companion's matched
 // status, the wait error (nil, agterm.ErrGone or agterm.ErrTimeout) and the
 // recorded turn state to an outcome. A report, when present, always decides.
@@ -83,13 +88,21 @@ const (
 // outcome `running`, with reason "background" for the paused one. A turn that
 // ended on an API error is not a missing report: it is `running` with reason
 // "retry" (agk apply wait retries it).
-func Decide(k int, report []byte, status string, waitErr error, turn *Turn) Outcome {
+//
+// loop says round k holds the compaction loop marker: the pi applier was
+// stopped and will write no report, so without a report the outcome is
+// needs-human with reason "compaction-loop" whatever the status, unless the
+// companion is gone.
+func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop bool) Outcome {
 	if report != nil {
 		r, err := ParseReport(report)
 		if err != nil {
 			return Outcome{Status: "needs-human", Round: k, Reason: "invalid-report"}
 		}
 		return Outcome{Status: r.Status, Round: k, Progress: r.Progress, Summary: r.Summary, Problem: r.Problem, Artifact: r.Artifact}
+	}
+	if loop && !errors.Is(waitErr, agterm.ErrGone) {
+		return Outcome{Status: "needs-human", Round: k, Reason: ReasonCompactionLoop}
 	}
 	var current *Turn
 	if turn != nil && turn.Round == k {

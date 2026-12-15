@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,6 +29,9 @@ const (
 	hookTurn = "turn" // UserPromptSubmit: a turn starts
 	hookStop = "stop" // Stop: a turn ends
 	hookFail = "fail" // StopFailure: a turn ends on an API error
+	// hookCompaction is not a claude hook: the pi applier's extension runs it
+	// after every compaction pi completes.
+	hookCompaction = "compaction"
 )
 
 // applierSettings is the settings layer of a claude applier: the deny rules of
@@ -133,8 +139,12 @@ func sandboxed(s map[string]any, w config.Worker) {
 // input on stdin. It never sets the agent status. Whatever goes wrong it
 // writes nothing, prints nothing and exits 0: UserPromptSubmit stdout would
 // land in the applier's context, Stop stdout is parsed as a decision, and a
-// failing hook must not stop the applier.
+// failing hook must not stop the applier. `agk apply hook compaction` is the
+// pi applier's compaction report (compactionHook).
 func (e *Env) ApplyHook(_ context.Context, args []string) int {
+	if len(args) > 0 && args[0] == hookCompaction {
+		return e.compactionHook(args[1:])
+	}
 	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop && args[0] != hookFail) {
 		return ExitOK
 	}
@@ -203,7 +213,13 @@ func kickoffRound(dir string, input []byte) (int, bool) {
 	if json.Unmarshal(input, &in) != nil {
 		return 0, false
 	}
-	line := strings.TrimSpace(in.Prompt)
+	return kickoffLineRound(dir, in.Prompt)
+}
+
+// kickoffLineRound returns k when text is, trimmed, exactly the kickoff line of
+// <dir>/rounds/<k>/prompt.md.
+func kickoffLineRound(dir, text string) (int, bool) {
+	line := strings.TrimSpace(text)
 	sep := string(filepath.Separator)
 	rest, ok := strings.CutPrefix(line, "Read "+filepath.Join(dir, "rounds")+sep)
 	if !ok {
@@ -221,4 +237,84 @@ func kickoffRound(dir string, input []byte) (int, bool) {
 		return 0, false
 	}
 	return k, true
+}
+
+// compactionHook implements the hidden `agk apply hook compaction <run-dir>
+// <turns> <summary-chars> <kickoff>`, run by a pi applier's extension after
+// every compaction pi completes. It appends the record to the compactions of
+// the round the kickoff line names (never the run's current round, which
+// `agk apply send` moves before the turn of the previous round ends) and
+// decides whether pi is in a compaction loop: then it writes the round's loop
+// marker and prints "stop", which makes the extension abort pi's current
+// operation. Whatever goes wrong it prints nothing and exits 0: the hook must
+// never fail pi.
+func (e *Env) compactionHook(args []string) int {
+	if len(args) != 4 {
+		return ExitOK
+	}
+	dir := args[0]
+	turns, err := strconv.Atoi(args[1])
+	if err != nil || turns < 0 {
+		return ExitOK
+	}
+	chars, err := strconv.ParseInt(args[2], 10, 64)
+	if err != nil || chars < 0 {
+		return ExitOK
+	}
+	if _, err := rundir.Root(dir, rundir.Applies); err != nil {
+		return ExitOK
+	}
+	var st applyState
+	if have, err := rundir.ReadJSON(dir, workerFile, &st); err != nil || !have {
+		return ExitOK
+	}
+	k, ok := kickoffLineRound(dir, args[3])
+	if !ok {
+		return ExitOK
+	}
+	rd := rundir.RoundDir(dir, k)
+	if fi, err := os.Stat(rd); err != nil || !fi.IsDir() {
+		return ExitOK
+	}
+	records, err := appendCompaction(rd, apply.Compaction{Turns: turns, SummaryChars: chars})
+	if err != nil {
+		return ExitOK
+	}
+	rule := apply.CompactionLoop(records, st.Worker.MaxContext)
+	if rule == "" {
+		return ExitOK
+	}
+	b, _ := json.Marshal(map[string]string{"rule": rule}) // a map of strings always encodes
+	if fsx.ReplaceFile(filepath.Join(rd, apply.CompactionLoopFile), append(b, '\n'), 0o644) != nil {
+		return ExitOK // no marker, no stop: the outcome could not name the loop
+	}
+	fmt.Fprintln(e.Stdout, "stop")
+	return ExitOK
+}
+
+// appendCompaction adds rec to the round directory's compaction records and
+// returns them all, oldest first. The file is replaced, never written through
+// a link; a line that does not parse is kept but not counted.
+func appendCompaction(rd string, rec apply.Compaction) ([]apply.Compaction, error) {
+	p := filepath.Join(rd, apply.CompactionsFile)
+	old, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	line, _ := json.Marshal(rec) // ints always encode
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		old = append(old, '\n')
+	}
+	next := append(append(old, line...), '\n')
+	if err := fsx.ReplaceFile(p, next, 0o644); err != nil {
+		return nil, err
+	}
+	var records []apply.Compaction
+	for _, l := range bytes.Split(next, []byte("\n")) {
+		var r apply.Compaction
+		if len(bytes.TrimSpace(l)) > 0 && json.Unmarshal(l, &r) == nil {
+			records = append(records, r)
+		}
+	}
+	return records, nil
 }

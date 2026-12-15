@@ -127,7 +127,7 @@ func (e *Env) applierFiles(dir string, w config.Worker) (harness.ApplierFiles, e
 		return f, fmt.Errorf("locate agk binary: %v", err)
 	}
 	if w.Harness == config.Pi {
-		if err := piConfig(f.AgentDir, exe, w); err != nil {
+		if err := piConfig(f.AgentDir, dir, exe, w); err != nil {
 			return f, err
 		}
 	} else {
@@ -274,7 +274,10 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 }
 
 // headlessRound runs round k of an apply run in the foreground (outside
-// agterm), streaming to stderr, and records the harness session.
+// agterm), streaming to stderr, and records the harness session. A failed
+// turn of a round that holds the compaction loop marker is a finished round:
+// the pi applier's extension aborted it, and the round's outcome is decided
+// from the marker.
 func (e *Env) headlessRound(ctx context.Context, d harness.Driver, dir, root string, k int, st applyState, files harness.ApplierFiles, line string) int {
 	turn := harness.Turn{Worker: st.Worker, Root: root, Dir: rundir.RoundDir(dir, k), Log: applierLog,
 		Prompt: line, Session: st.Session, Resume: k > 1 && st.Session != ""}
@@ -288,7 +291,7 @@ func (e *Env) headlessRound(ctx context.Context, d harness.Driver, dir, root str
 			fmt.Fprintf(e.Stderr, "agk: warning: record applier session: %v\n", werr)
 		}
 	}
-	if err != nil {
+	if err != nil && !hasLoopMarker(dir, k) {
 		return e.errorf("applier round %d: %v", k, err)
 	}
 	return ExitOK
@@ -327,6 +330,13 @@ func loadApplyRun(dir string) (applyRun, error) {
 // reportPath is where the applier writes round k's report.
 func reportPath(dir string, k int) string {
 	return filepath.Join(rundir.RoundDir(dir, k), apply.ReportFile)
+}
+
+// hasLoopMarker reports whether round k holds the compaction loop marker the
+// pi applier's compaction hook writes.
+func hasLoopMarker(dir string, k int) bool {
+	_, err := os.Stat(filepath.Join(rundir.RoundDir(dir, k), apply.CompactionLoopFile))
+	return err == nil
 }
 
 // readReport returns round k's report bytes, or nil when there is none yet.
@@ -373,7 +383,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	}
 	if report != nil || companion == "" {
 		// Inline runs finished before start/send returned.
-		o := apply.Decide(run.round, report, "completed", nil, nil)
+		o := apply.Decide(run.round, report, "completed", nil, nil, hasLoopMarker(run.dir, run.round))
 		seen := "completed" // inline run: nothing is live
 		if companion != "" && o.Status == "needs-human" {
 			// An invalid report: record the companion's real status, so that a
@@ -381,7 +391,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 			seen, _ = e.currentStatus(ctx, companion)
 			// The report may have been rewritten meanwhile: decide on what is there now.
 			if fresh, rerr := readReport(run.dir, run.round); rerr == nil && fresh != nil {
-				o = apply.Decide(run.round, fresh, "completed", nil, nil)
+				o = apply.Decide(run.round, fresh, "completed", nil, nil, hasLoopMarker(run.dir, run.round))
 			}
 		}
 		return e.emitApply(run, o, seen)
@@ -416,7 +426,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if report, err = readReport(run.dir, run.round); err != nil {
 		return e.errorf("%v", err)
 	}
-	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil), status)
+	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round)), status)
 }
 
 // sendRound is the stdout of `apply send`. Started is set only inside agterm,

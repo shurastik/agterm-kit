@@ -56,7 +56,7 @@ func TestDecide(t *testing.T) {
 		{"wrapped gone", nil, "", errors.Join(agterm.ErrGone, errors.New("x")), Outcome{Status: "cancelled", Round: 2}},
 	}
 	for _, c := range cases {
-		got := Decide(2, c.report, c.status, c.err, nil)
+		got := Decide(2, c.report, c.status, c.err, nil, false)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
@@ -115,7 +115,7 @@ func TestDecideWithTurnState(t *testing.T) {
 		{"report beats a failed turn", done, "completed", nil, failed, Outcome{Status: "done", Round: 2, Summary: "all green"}},
 	}
 	for _, c := range cases {
-		got := Decide(2, c.report, c.status, c.err, c.turn)
+		got := Decide(2, c.report, c.status, c.err, c.turn, false)
 		if got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
@@ -135,8 +135,43 @@ func TestOutcomeJSONOfARetry(t *testing.T) {
 }
 
 func TestOutcomeJSONOfAPause(t *testing.T) {
-	b, err := json.Marshal(Decide(1, nil, "", agterm.ErrTimeout, &Turn{Round: 1, State: TurnStopped, Background: 2}))
+	b, err := json.Marshal(Decide(1, nil, "", agterm.ErrTimeout, &Turn{Round: 1, State: TurnStopped, Background: 2}, false))
 	if err != nil || string(b) != `{"status":"running","round":1,"reason":"background","background":2}` {
 		t.Fatalf("%s, %v", b, err)
+	}
+}
+
+func TestDecideWithACompactionLoop(t *testing.T) {
+	done := []byte(`{"status":"done","summary":"all green"}`)
+	blocked := []byte(`{"status":"blocked","summary":"s","problem":"p","artifact":"specs"}`)
+	loop := Outcome{Status: "needs-human", Round: 2, Reason: ReasonCompactionLoop}
+	running := &Turn{Round: 2, State: TurnRunning}
+	cases := []struct {
+		name   string
+		report []byte
+		status string
+		err    error
+		turn   *Turn
+		want   Outcome
+	}{
+		{"completed", nil, "completed", nil, nil, loop},
+		{"idle", nil, "idle", nil, nil, loop},
+		{"blocked", nil, "blocked", nil, nil, loop},
+		{"active", nil, "active", nil, nil, loop},
+		{"no status yet", nil, "", nil, nil, loop},
+		{"timeout", nil, "", agterm.ErrTimeout, nil, loop},
+		{"running turn", nil, "completed", nil, running, loop},
+		{"gone stays cancelled", nil, "", agterm.ErrGone, nil, Outcome{Status: "cancelled", Round: 2}},
+		{"done report wins", done, "completed", nil, nil, Outcome{Status: "done", Round: 2, Summary: "all green"}},
+		{"blocked report wins", blocked, "", agterm.ErrTimeout, nil, Outcome{Status: "blocked", Round: 2, Summary: "s", Problem: "p", Artifact: "specs"}},
+		{"invalid report stays invalid-report", []byte(`{}`), "completed", nil, nil, Outcome{Status: "needs-human", Round: 2, Reason: "invalid-report"}},
+	}
+	for _, c := range cases {
+		if got := Decide(2, c.report, c.status, c.err, c.turn, true); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	if ReasonCompactionLoop != "compaction-loop" {
+		t.Errorf("reason = %q", ReasonCompactionLoop)
 	}
 }

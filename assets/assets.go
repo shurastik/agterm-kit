@@ -86,15 +86,26 @@ var ReviewFixupPrompt string
 //go:embed pi-status-extension.ts
 var piStatusExtension string
 
-// piAgkPlaceholder stands for the agk executable path in the extension.
-const piAgkPlaceholder = "__AGK__"
+// Placeholders of the extension: the agk executable path and the apply run
+// directory.
+const (
+	piAgkPlaceholder = "__AGK__"
+	piRunPlaceholder = "__AGK_RUN__"
+)
 
-// PiStatusExtension is the pi extension that sets a pi applier's agent status
-// by running the agk binary at path agk, written into it as a JSON string.
-func PiStatusExtension(agk string) string {
+// PiStatusExtension is the pi extension of a pi applier: it sets the agent
+// status and reports every compaction by running the agk binary at path agk
+// for the apply run in directory run. Both are written into it as JSON
+// strings, in one pass, so neither value is substituted again.
+func PiStatusExtension(agk, run string) string {
+	return strings.NewReplacer(piRunPlaceholder, jsString(run), piAgkPlaceholder, jsString(agk)).Replace(piStatusExtension)
+}
+
+// jsString is s as a JSON string literal, which is also a JavaScript one.
+func jsString(s string) string {
 	var q bytes.Buffer
 	enc := json.NewEncoder(&q)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(agk) // a string always encodes
-	return strings.Replace(piStatusExtension, piAgkPlaceholder, strings.TrimSuffix(q.String(), "\n"), 1)
+	_ = enc.Encode(s) // a string always encodes
+	return strings.TrimSuffix(q.String(), "\n")
 }

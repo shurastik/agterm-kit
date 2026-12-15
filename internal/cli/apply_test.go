@@ -361,6 +361,18 @@ func TestApplyWait(t *testing.T) {
 		"garbage report":       {func(h *tenv, dir string) { writeReport(t, dir, 1, "nope") }, nil, `{"status":"needs-human","round":1,"reason":"invalid-report"}`, false},
 		"cancelled":            {func(h *tenv, dir string) { h.ctl.WaitErr = agterm.ErrGone }, nil, `{"status":"cancelled","round":1}`, true},
 		"running":              {func(h *tenv, dir string) { h.ctl.WaitErr = agterm.ErrTimeout }, []string{"--timeout", "60"}, `{"status":"running","round":1}`, true},
+		"compaction loop": {func(h *tenv, dir string) {
+			h.ctl.WaitStatus = "completed"
+			writeLoopMarker(t, dir, 1)
+		}, nil, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`, true},
+		"compaction loop, timeout": {func(h *tenv, dir string) {
+			h.ctl.WaitErr = agterm.ErrTimeout
+			writeLoopMarker(t, dir, 1)
+		}, []string{"--timeout", "60"}, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`, true},
+		"compaction loop, report wins": {func(h *tenv, dir string) {
+			writeLoopMarker(t, dir, 1)
+			writeReport(t, dir, 1, doneReport)
+		}, nil, `{"status":"done","round":1,`, false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -392,6 +404,14 @@ func TestApplyWait(t *testing.T) {
 				assertCalls(t, h.ctl)
 			}
 		})
+	}
+}
+
+// writeLoopMarker writes round k's compaction loop marker.
+func writeLoopMarker(t *testing.T, dir string, k int) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(rundir.RoundDir(dir, k), apply.CompactionLoopFile), []byte(`{"rule":"turns"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

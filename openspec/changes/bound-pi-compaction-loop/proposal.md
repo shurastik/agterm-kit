@@ -23,9 +23,9 @@ prompt.
   tokens; the compaction reserve stays N/4 (trigger at 3N/4). After a compaction the context leaves
   more room before the next trigger.
 - agk's pi extension reports every compaction to agk (a hidden `agk apply hook compaction`), with
-  the number of turns since the previous compaction and the summary's size. agk records it in the
-  round and decides whether pi is in a compaction loop: three compactions in a row, each at most two
-  turns after the one before it, or a summary as large as the whole context window allows the kept
+  the number of turns since the previous compaction, the summary's size and the kickoff line pi last
+  received. agk records it in the round that kickoff line names and decides whether pi is in a compaction loop: three compactions in a row, each at most three
+  turns after the one before it with a summary that does not shrink, or a summary as large as the whole context window allows the kept
   tail (at least N characters, about N/4 tokens).
 - On a loop the extension stops pi's current work, and `agk apply wait` returns `needs-human` with
   `reason` `compaction-loop` for that round instead of waiting for a report that will not come.

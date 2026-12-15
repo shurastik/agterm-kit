@@ -14,6 +14,10 @@ import (
 // piDirName is the pi configuration directory inside an apply run.
 const piDirName = "pi"
 
+// piMaxKeptTail caps the recent tail, in tokens, a pi applier with a
+// max_context keeps verbatim after a compaction.
+const piMaxKeptTail = 8192
+
 type piModel struct {
 	ID            string `json:"id"`
 	Reasoning     bool   `json:"reasoning"`
@@ -40,12 +44,13 @@ type piSettings struct {
 	Packages        []string     `json:"packages"`
 }
 
-// piConfig writes the configuration directory of a pi applier run, the only one
-// pi reads: the Ollama provider with the run's endpoint and model, the settings
-// and agk's status extension. With a max_context N the model's window is N and
-// pi's compaction reserve and kept tail are N/4 each, so pi compacts at 3N/4:
-// its own defaults do not scale with a small window.
-func piConfig(dir, exe string, w config.Worker) error {
+// piConfig writes the configuration directory dir of the pi applier run in
+// runDir, the only one pi reads: the Ollama provider with the run's endpoint
+// and model, the settings and agk's extension (status and compaction reports). With a max_context N the model's window is N,
+// pi's compaction reserve is N/4, so pi compacts at 3N/4 (its own defaults do
+// not scale with a small window), and the kept recent tail is the smaller of
+// N/4 and piMaxKeptTail, so a compaction leaves room before the next trigger.
+func piConfig(dir, runDir, exe string, w config.Worker) error {
 	endpoint := w.Endpoint
 	if endpoint == "" {
 		endpoint = config.DefaultOllamaEndpoint
@@ -60,7 +65,7 @@ func piConfig(dir, exe string, w config.Worker) error {
 	settings := piSettings{
 		DefaultProvider: config.Ollama,
 		DefaultModel:    w.Model,
-		Compaction:      piCompaction{Enabled: true, ReserveTokens: quarter, KeepRecentTokens: quarter},
+		Compaction:      piCompaction{Enabled: true, ReserveTokens: quarter, KeepRecentTokens: min(quarter, piMaxKeptTail)},
 		Packages:        []string{},
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -75,5 +80,5 @@ func piConfig(dir, exe string, w config.Worker) error {
 			return err
 		}
 	}
-	return fsx.ReplaceFile(filepath.Join(dir, harness.PiStatusFile), []byte(assets.PiStatusExtension(exe)), 0o644)
+	return fsx.ReplaceFile(filepath.Join(dir, harness.PiStatusFile), []byte(assets.PiStatusExtension(exe, runDir)), 0o644)
 }

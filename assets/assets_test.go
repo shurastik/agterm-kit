@@ -69,9 +69,11 @@ func TestSandboxDomainsAssetSkipsCommentsAndBlankLines(t *testing.T) {
 
 func TestPiStatusExtension(t *testing.T) {
 	const agk = `/Applications/my "agk" tools/bin/agk <&>`
-	got := PiStatusExtension(agk)
+	const run = `/Users/me/"repo" __AGK__/.agk/applies/20261215-181757`
+	got := PiStatusExtension(agk, run)
 	for _, want := range []string{
 		`const agk = "/Applications/my \"agk\" tools/bin/agk <&>";`,
+		`const run = "/Users/me/\"repo\" __AGK__/.agk/applies/20261215-181757";`,
 		`pi.on("agent_start", () => report("active"));`,
 		`pi.on("agent_settled", () => report("completed"));`,
 		`pi.exec(agk, ["review", "hook", state], { timeout: `,
@@ -88,7 +90,15 @@ func TestPiStatusExtension(t *testing.T) {
 			t.Errorf("runtime import: %q", l)
 		}
 	}
-	if strings.Contains(got, piAgkPlaceholder) {
-		t.Error("placeholder left in the extension")
+	if strings.Contains(got, piRunPlaceholder) {
+		t.Error("run placeholder left in the extension")
+	}
+	if strings.Count(got, piAgkPlaceholder) != 1 { // only the one inside the run path
+		t.Error("agk placeholder left in the extension")
+	}
+	for _, p := range []string{piAgkPlaceholder, piRunPlaceholder} {
+		if n := strings.Count(piStatusExtension, p); n != 1 {
+			t.Errorf("the asset holds %q %d times", p, n)
+		}
 	}
 }

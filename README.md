@@ -181,8 +181,9 @@ agk review wait <run dir>                # {"status":"completed|blocked|needs-hu
 
 `"started": false` means the worker did not report within a minute, usually a folder-trust or login
 prompt in its companion: answer it there, then wait. `needs-human` means the worker needs you in its
-companion: a question, a permission prompt (`reason` `permission`), or a turn that ended without its
-report or findings file (`no-report` / `no-output`). Wait again once it is done: `agk apply wait`
+companion: a question, a permission prompt (`reason` `permission`), a turn that ended without its
+report or findings file (`no-report` / `no-output`), or a pi applier stopped in a compaction loop
+(`compaction-loop`, see the pi applier below). Wait again once it is done: `agk apply wait`
 records the `needs-human` it printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
 situation blocks until something changes (the prompt is answered, the applier starts a new turn, the
 report is written, the companion is closed) or the timeout passes, then decides as usual; a new
@@ -696,12 +697,22 @@ switch, which drops a `max_context` set for them (see [Configuration](#configura
   `--no-approve` and `--offline`.
 - **Instruction files.** pi reads one instruction file per directory, `AGENTS.md` before
   `CLAUDE.md`, so when the root has both, agk adds `CLAUDE.md` to the system prompt.
-- **Context.** With `max_context` N, the model's context window is N and pi's compaction reserve and
-  kept recent tail are N/4 each, so pi starts compacting at 3N/4 (45000 for 60000). `max_context` is
-  a compaction trigger, not a hard limit: agk does not bound the summaries pi writes, so long
-  summaries can make pi compact again on the next turn, or even leave the context above N, in which
-  case pi sends it whole. When that happens, raise `max_context`. Without `max_context` pi keeps its
-  own window and compaction defaults.
+- **Context.** With `max_context` N, the model's context window is N, pi's compaction reserve is
+  N/4, so pi starts compacting at 3N/4 (45000 for 60000), and the recent tail pi keeps verbatim
+  after a compaction is the smaller of N/4 and 8192 tokens (pi keeps a tool result with its call, so
+  one large result can keep more). `max_context` is a compaction trigger, not a hard limit: agk does
+  not bound the summaries pi writes, so long summaries can make pi compact again on the next turn,
+  or even leave the context above N, in which case pi sends it whole. Without `max_context` pi keeps
+  its own window and compaction defaults.
+- **Compaction loop.** agk's pi extension reports every compaction to agk (a hidden
+  `agk apply hook compaction`), which records it in `rounds/<k>/compactions.jsonl` of the round pi
+  is working on. When the last 3 compactions of a round each came at most 3 turns after the one
+  before and their summaries did not shrink, or a summary has at least `max_context` characters,
+  agk writes `rounds/<k>/compaction-loop` and the extension stops pi's turn: `agk apply wait` prints
+  `needs-human` with `reason` `compaction-loop` (a report the applier wrote still wins), and outside
+  agterm `agk apply start` / `send` end as after any round. The companion stays open: look at the session, then close it and
+  restart the change in smaller rounds, or raise `max_context`. The next round starts without loop
+  history.
 - **`extra_args` that reroute it are refused**: `--model`, `--provider`, `--api-key`, `--models`,
   `--agent-dir`, `--session`, `--session-id`, `--session-dir`, `--continue`, `-c`, `--resume`, `-r`,
   `--fork`, `--no-session`, `--extension`, `-e`, `--approve`, `-a`, `--skill`, `--prompt-template`,

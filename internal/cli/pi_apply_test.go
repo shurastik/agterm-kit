@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"github.com/shurastik/agterm-kit/internal/apply"
 	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/harness"
+	"github.com/shurastik/agterm-kit/internal/rundir"
 )
 
 const piToml = "[applier]\nharness = \"pi\"\nprovider = \"ollama\"\nmodel = \"m\"\nunsandboxed = true\n"
@@ -65,7 +67,8 @@ func TestApplyStartPiWritesTheRunConfiguration(t *testing.T) {
 		"models":[{"id":"m","reasoning":true}]}}}`)
 	wantJSON(t, filepath.Join(pi, "settings.json"),
 		`{"defaultProvider":"ollama","defaultModel":"m","compaction":{"enabled":true},"packages":[]}`)
-	if b, err := os.ReadFile(filepath.Join(pi, "agk-status.ts")); err != nil || string(b) != assets.PiStatusExtension("/usr/local/bin/agk") {
+	if b, err := os.ReadFile(filepath.Join(pi, "agk-status.ts")); err != nil || string(b) != assets.PiStatusExtension("/usr/local/bin/agk", dir) ||
+		!strings.Contains(string(b), `const run = "`+dir+`";`) {
 		t.Errorf("agk-status.ts = %q, %v", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, rulesFile)); err != nil || string(b) != apply.Rules() {
@@ -74,16 +77,18 @@ func TestApplyStartPiWritesTheRunConfiguration(t *testing.T) {
 }
 
 func TestApplyStartPiContextWindowFromMaxContext(t *testing.T) {
-	for n, quarter := range map[int]int{32768: 8192, 60000: 15000, 40003: 10000} {
+	// reserve N/4 (trigger at 3N/4), kept tail min(N/4, 8192)
+	for n, want := range map[int]struct{ reserve, tail int }{
+		32768: {8192, 8192}, 60000: {15000, 8192}, 75000: {18750, 8192}, 40003: {10000, 8192},
+	} {
 		h, root := piHarness(t, true, "max_context = "+strconv.Itoa(n)+"\n")
 		h.ctl.WaitStatus = "active"
 		if code := runApply(h, "start", "add-auth"); code != 0 {
 			t.Fatalf("exit %d: %s", code, h.err)
 		}
 		pi := filepath.Join(applyDir(root), "pi")
-		q := strconv.Itoa(quarter)
 		wantJSON(t, filepath.Join(pi, "settings.json"), `{"defaultProvider":"ollama","defaultModel":"m",
-			"compaction":{"enabled":true,"reserveTokens":`+q+`,"keepRecentTokens":`+q+`},"packages":[]}`)
+			"compaction":{"enabled":true,"reserveTokens":`+strconv.Itoa(want.reserve)+`,"keepRecentTokens":`+strconv.Itoa(want.tail)+`},"packages":[]}`)
 		wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
 			"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
 			"models":[{"id":"m","reasoning":true,"contextWindow":`+strconv.Itoa(n)+`}]}}}`)
@@ -272,5 +277,117 @@ func TestApplySendTypesIntoThePiCompanion(t *testing.T) {
 	)
 	if h.out.String() != `{"round":2,"started":true}`+"\n" {
 		t.Errorf("stdout = %q", h.out)
+	}
+}
+
+// errAborted is the error the pi driver returns for a reply that ends with
+// stopReason "aborted".
+var errAborted = errors.New("pi failed: the reply was aborted")
+
+// inlineLoopRound scripts the fake pi of an inline run so that headless turn
+// i (0-based) fails as aborted, after writing round k's loop marker when
+// marker is set and a done report when report is set.
+func inlineLoopRound(t *testing.T, h *tenv, i int, marker, report bool) {
+	t.Helper()
+	pi := h.drivers["pi"]
+	for len(pi.errs) <= i {
+		pi.errs = append(pi.errs, nil)
+	}
+	pi.errs[i] = errAborted
+	pi.onHeadless = func(tr harness.Turn) {
+		if len(pi.headless)-1 != i {
+			return
+		}
+		if marker {
+			if err := os.WriteFile(filepath.Join(tr.Dir, apply.CompactionLoopFile), []byte(`{"rule":"turns"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if report {
+			if err := os.WriteFile(filepath.Join(tr.Dir, apply.ReportFile), []byte(doneReport), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestApplyInlinePiCompactionLoopStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		report bool
+		want   string
+	}{
+		"no report":   {false, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`},
+		"report wins": {true, `{"status":"done","round":1,"progress":"7/7","summary":"all tasks, go test pass"}`},
+	} {
+		h, root := piHarness(t, false, "max_context = 75000\n")
+		inlineLoopRound(t, h, 0, true, c.report)
+		if code := runApply(h, "start", "add-auth"); code != 0 {
+			t.Fatalf("%s: exit %d: %s", name, code, h.err)
+		}
+		dir := applyDir(root)
+		if s := readApplyState(t, dir); s.Session != "SESS-NEW" {
+			t.Errorf("%s: session = %q", name, s.Session)
+		}
+		h.out.Reset()
+		if code := runApply(h, "wait", dir); code != 0 {
+			t.Fatalf("%s: wait exit %d: %s", name, code, h.err)
+		}
+		if got := strings.TrimSpace(h.out.String()); got != c.want {
+			t.Errorf("%s: wait = %s", name, got)
+		}
+	}
+}
+
+func TestApplyInlinePiCompactionLoopSend(t *testing.T) {
+	h, root := piHarness(t, false, "max_context = 75000\n")
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	inlineLoopRound(t, h, 1, true, false)
+	note := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(note, []byte("fix it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.out.Reset()
+	if code := runApply(h, "send", dir, note); code != 0 {
+		t.Fatalf("send exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"round":2}`+"\n" {
+		t.Errorf("send stdout = %q", h.out)
+	}
+	h.out.Reset()
+	if code := runApply(h, "wait", dir); code != 0 {
+		t.Fatalf("wait exit %d: %s", code, h.err)
+	}
+	if got := strings.TrimSpace(h.out.String()); got != `{"status":"needs-human","round":2,"reason":"compaction-loop"}` {
+		t.Errorf("wait = %s", got)
+	}
+}
+
+func TestApplyInlinePiAbortWithoutMarkerFails(t *testing.T) {
+	h, root := piHarness(t, false, "")
+	inlineLoopRound(t, h, 0, false, false)
+	if code := runApply(h, "start", "add-auth"); code != 1 {
+		t.Fatalf("start exit %d", code)
+	}
+	if !strings.Contains(h.err.String(), errAborted.Error()) {
+		t.Errorf("stderr = %q", h.err)
+	}
+	if exists(filepath.Join(rundir.RoundDir(applyDir(root), 1), apply.CompactionLoopFile)) {
+		t.Fatal("no marker was written")
+	}
+	h2, root2 := piHarness(t, false, "")
+	if code := runApply(h2, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h2.err)
+	}
+	inlineLoopRound(t, h2, 1, false, false)
+	note := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(note, []byte("fix it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h2.err.Reset()
+	if code := runApply(h2, "send", applyDir(root2), note); code != 1 || !strings.Contains(h2.err.String(), errAborted.Error()) {
+		t.Errorf("send exit %d: %s", code, h2.err)
 	}
 }

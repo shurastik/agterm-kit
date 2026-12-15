@@ -87,7 +87,10 @@ in.
      `no-report` (the turn ended without a report, often a question), `invalid-report` or
      `api-error` (the model endpoint kept failing: agk retried the turn 8 times over about two
      hours, or the retry line never started). Tell the user to look at the companion; wait again or
-     send a note once it is resolved. A wait again on a `needs-human` that nothing has changed
+     send a note once it is resolved. `compaction-loop` (pi applier only): pi kept compacting
+     instead of working, so agk stopped its turn; tell the user to look at the session and decide:
+     close it and restart the change in smaller rounds, or raise `max_context`. A note sent into
+     the same session usually loops again. A wait again on a `needs-human` that nothing has changed
      since does not return at once: it blocks until the prompt is answered, the applier moves (a
      new turn, the report) or the timeout passes, so start it in the background right after telling
      the user.

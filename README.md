@@ -72,6 +72,12 @@ session status. **OpenSpec** keeps a feature as a *change*: a folder of artifact
 spec deltas, `design.md`, `tasks.md`) that is written, reviewed and implemented before it is
 archived into the project's specs.
 
+On macOS every worker runs under `caffeinate -i`, so the Mac does not idle-sleep while a worker
+runs — on battery too. Display sleep, lid close and a critically low battery still sleep it. An
+open companion keeps the Mac awake until it is closed: close the companions you no longer need to
+let it sleep. On hosts without `/usr/bin/caffeinate` nothing changes: workers run exactly as
+before.
+
 ## Requirements
 
 - macOS and [agterm](https://agterm.app), which provides `agtermctl`. Without it `agk` still works,

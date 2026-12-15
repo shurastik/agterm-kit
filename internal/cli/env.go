@@ -59,6 +59,9 @@ type Env struct {
 	LookPath  func(string) (string, error)
 	GitConfig func(key string) (value string, set bool, err error)
 	IsExec    func(string) bool
+	// Caffeinate is the path of the macOS caffeinate utility, or empty when
+	// it is not available: workers then run unprefixed.
+	Caffeinate string
 }
 
 // NewEnv returns the production environment.
@@ -95,6 +98,7 @@ func NewEnv() (*Env, error) {
 		LookPath:       exec.LookPath,
 		GitConfig:      setup.GlobalGitConfig,
 		IsExec:         isExecutable,
+		Caffeinate:     caffeinatePath(isExecutable),
 	}, nil
 }
 
@@ -114,4 +118,13 @@ func (e *Env) errorf(format string, args ...any) int {
 func isExecutable(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
+}
+
+// caffeinatePath resolves the macOS caffeinate utility: present and
+// executable, else empty.
+func caffeinatePath(isExec func(string) bool) string {
+	if isExec("/usr/bin/caffeinate") {
+		return "/usr/bin/caffeinate"
+	}
+	return ""
 }

@@ -75,9 +75,10 @@ type Runtime struct {
 	Now     func() time.Time // clock for log line stamps
 }
 
-// DefaultRuntime runs real processes.
+// DefaultRuntime runs real processes under caffeinate -i when the macOS
+// caffeinate utility is present and executable.
 func DefaultRuntime() Runtime {
-	return Runtime{Exec: RunStreaming, Environ: os.Environ, Now: time.Now}
+	return Runtime{Exec: caffeinateExec(caffeinatePath(isExecutable), RunStreaming), Environ: os.Environ, Now: time.Now}
 }
 
 // New returns the driver for harness name.

@@ -271,6 +271,13 @@ func (e *Env) envCommand(w config.Worker, argv ...string) (string, error) {
 		}
 		parts = append(parts, q)
 	}
+	if e.Caffeinate != "" {
+		q, err := shellQuote(e.Caffeinate)
+		if err != nil {
+			return "", err
+		}
+		parts = append([]string{q, "'-i'"}, parts...)
+	}
 	return strings.Join(parts, " "), nil
 }
 

@@ -230,3 +230,28 @@ func TestPiExtensionInsideAgterm(t *testing.T) {
 		t.Errorf("aborts = %d", r.Aborts)
 	}
 }
+
+func TestPiExtensionKeepsTheKickoffOnOtherInput(t *testing.T) {
+	k1 := kickoffLine("1")
+	other := "/repo/.agk/applies/20261215-000000"
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{"a user line with this run's prompt path", "Continue with " + extRun + "/rounds/1/prompt.md", k1},
+		{"a kickoff of another run", "Read " + other + "/rounds/2/prompt.md and follow it.", k1},
+		{"a kickoff with more after it", kickoffLine("2") + " Then stop.", k1},
+		{"a non-canonical round", kickoffLine("02"), k1},
+		{"round zero", kickoffLine("0"), k1},
+		{"a later kickoff of round 2", kickoffLine("2"), kickoffLine("2")},
+		{"a later kickoff with surrounding blanks", "  " + kickoffLine("2") + "\n", "  " + kickoffLine("2") + "\n"},
+	} {
+		r := runExtension(t, extScenario{
+			Answers: []extAnswer{{}},
+			Steps: []extStep{{On: "input", Text: k1}, {On: "turn_end"}, {On: "input", Text: tc.text},
+				{On: "session_compact", Summary: "s"}},
+		})
+		if want := []extExec{hookCall("1", "1", tc.want)}; !reflect.DeepEqual(r.Execs, want) {
+			t.Errorf("%s: execs = %+v\nwant %+v", tc.name, r.Execs, want)
+		}
+	}
+}

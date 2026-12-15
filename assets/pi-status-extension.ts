@@ -12,8 +12,17 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const agk = __AGK__;
 const run = __AGK_RUN__;
 
-// A kickoff line names a round prompt: Read <run>/rounds/<k>/prompt.md and follow it.
-const roundPrompt = /[\\/]rounds[\\/]\d+[\\/]prompt\.md\b/;
+// A kickoff line is, trimmed, exactly: Read <run>/rounds/<k>/prompt.md and follow it.
+// with this run's directory and a positive round number without leading zeros,
+// the line `agk apply hook compaction` accepts.
+const kickoffPrefix = "Read " + run + "/rounds/";
+const kickoffSuffix = "/prompt.md and follow it.";
+
+function isKickoff(text: string): boolean {
+  const line = text.trim();
+  if (!line.startsWith(kickoffPrefix) || !line.endsWith(kickoffSuffix)) return false;
+  return /^[1-9]\d*$/.test(line.slice(kickoffPrefix.length, line.length - kickoffSuffix.length));
+}
 
 export default function (pi: ExtensionAPI) {
   async function report(state: string): Promise<void> {
@@ -26,12 +35,12 @@ export default function (pi: ExtensionAPI) {
   }
 
   let turns = 0; // turns ended since the previous compaction
-  let kickoff = ""; // the last input that names a round prompt
+  let kickoff = ""; // the last kickoff line pi received
 
   pi.on("agent_start", () => report("active"));
   pi.on("agent_settled", () => report("completed"));
   pi.on("input", (event) => {
-    if (roundPrompt.test(event.text)) kickoff = event.text;
+    if (isKickoff(event.text)) kickoff = event.text;
   });
   pi.on("turn_end", () => {
     turns++;

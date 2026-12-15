@@ -140,7 +140,7 @@ agk's pi extension SHALL, after every compaction pi completes, run `agk apply ho
 #### Scenario: Compaction recorded
 - **GIVEN** a pi applier in round 2 that ended 5 turns since its last compaction
 - **WHEN** pi completes a compaction whose summary has 12000 characters
-- **THEN** `rounds/2/compactions.jsonl` of the run gains the record `{"turns":5,"summary_chars":12000}`
+- **THEN** `rounds/2/compactions.jsonl` of the run gains the record `{"turns":5,"summary_chars":12000,"tree":"<fingerprint>"}`
 
 #### Scenario: Compaction while a send waits
 - **GIVEN** a pi applier still working on round 1 and `agk apply send D note.md` waiting for that turn to end (the run's `round` file already says 2)
@@ -153,7 +153,7 @@ agk's pi extension SHALL, after every compaction pi completes, run `agk apply ho
 - **THEN** pi goes on working as without the extension
 
 ### Requirement: Compaction loop ends the round
-The hook SHALL decide that pi is in a compaction loop when the last 3 records of the round each have `turns` at most 3 and their `summary_chars` do not decrease (each at least the one before it), or when the newest record's `summary_chars` is at least the run's `max_context` (a summary of about N/4 tokens). Without `max_context` only the first rule SHALL apply. On a loop the hook SHALL write the marker `rounds/<k>/compaction-loop` and print `stop`; otherwise it SHALL print nothing. When the hook prints `stop`, the extension SHALL abort pi's current operation, so the turn ends. For a round with a `compaction-loop` marker and no report, the applier's outcome (`agk apply wait`, and an inline round's outcome) SHALL be `needs-human` with `reason` `compaction-loop`; a valid report of the round still decides first. The companion SHALL stay open. An inline pi round (outside agterm) that ended because of that abort SHALL NOT be an agk error: `agk apply start` or `agk apply send` SHALL end as after any finished round, and the round's outcome SHALL be `needs-human` / `compaction-loop`; a failed or aborted pi round without the marker SHALL stay an error as before.
+The hook SHALL decide that pi is in a compaction loop when the last 3 records of the round each have `turns` at most 3 and their `summary_chars` do not decrease (each at least the one before it), or when the newest record's `summary_chars` is at least the run's `max_context` (a summary of about N/4 tokens), or by the no-progress rule. Without `max_context` the `max_context` rule SHALL NOT apply. On a loop the hook SHALL write the marker `rounds/<k>/compaction-loop`, naming the rule that fired, and print `stop`; otherwise it SHALL print nothing. When the hook prints `stop`, the extension SHALL abort pi's current operation, so the turn ends. For a round with a `compaction-loop` marker and no report, the applier's outcome (`agk apply wait`, and an inline round's outcome) SHALL be `needs-human` with `reason` `compaction-loop`; a valid report of the round still decides first. The companion SHALL stay open. An inline pi round (outside agterm) that ended because of that abort SHALL NOT be an agk error: `agk apply start` or `agk apply send` SHALL end as after any finished round, and the round's outcome SHALL be `needs-human` / `compaction-loop`; a failed or aborted pi round without the marker SHALL stay an error as before.
 
 #### Scenario: Compactions every turn
 - **GIVEN** round 1 of a pi applier with `max_context` 75000 whose records are `{"turns":9,"summary_chars":30000}`, `{"turns":2,"summary_chars":41000}` and `{"turns":1,"summary_chars":45000}`
@@ -186,7 +186,7 @@ The hook SHALL decide that pi is in a compaction loop when the last 3 records of
 - **THEN** the hook writes the marker and prints `stop`
 
 #### Scenario: Healthy compactions
-- **GIVEN** a pi applier with `max_context` 60000 whose round records are `{"turns":7,...}` and `{"turns":4,...}`
+- **GIVEN** a pi applier with `max_context` 60000 whose round records are `{"turns":7,...}` and `{"turns":4,...}` with different `tree` values
 - **WHEN** pi completes a compaction 3 turns after the last, with a summary of 15000 characters
 - **THEN** the hook writes no marker and prints nothing, and pi goes on
 
@@ -204,3 +204,78 @@ The hook SHALL decide that pi is in a compaction loop when the last 3 records of
 - **GIVEN** a pi applier with `max_context` 75000 in round 2, with no compaction recorded in round 2 yet
 - **WHEN** pi completes a compaction whose summary has 80000 characters
 - **THEN** the hook writes `rounds/2/compaction-loop` and prints `stop` at once
+
+### Requirement: pi applier keeps working notes
+The rules of a pi applier run SHALL name the notes file `<run>/notes.md` by its absolute path. They SHALL tell pi to record there what it needs to keep across compactions: decisions taken, signatures and locations it relies on, and the task it is on. After a compaction pi SHALL be told to read the notes and find the open tasks with a search of the tasks file, not to read the plan again. agk SHALL neither create the file nor read it.
+
+#### Scenario: Notes path in the rules
+- **GIVEN** a pi applier run in directory D
+- **WHEN** `agk apply start` writes the run's rules
+- **THEN** the rules name `D/notes.md` as the notes file and tell pi to read it after a compaction instead of the plan
+
+#### Scenario: Other harnesses keep their rules
+- **GIVEN** a claude or codex applier run
+- **WHEN** its rules are written or put into its prompt
+- **THEN** they are the applier rules as before this change and name no notes file
+
+### Requirement: pi applier reads per task
+The first round prompt of a pi applier SHALL NOT ask it to read every context file before writing code. It SHALL tell pi to read the proposal and design once, then per task only that task's entry in the tasks file, the spec scenarios the task names and the code it touches, and to keep the notes file. Other harnesses' prompts SHALL stay as they are.
+
+#### Scenario: First round of a pi applier
+- **GIVEN** a pi applier for change C
+- **WHEN** agk writes round 1's prompt
+- **THEN** the prompt tells pi to read the proposal and design once and each task's own files, names the notes file, and does not ask it to read every file under `contextFiles` first
+
+#### Scenario: First round of a claude applier
+- **GIVEN** a claude applier for change C
+- **WHEN** agk writes round 1's prompt
+- **THEN** the prompt still asks it to read every file under `contextFiles` before writing code
+
+### Requirement: Notes mode pinned to the run
+`agk apply start` of a pi applier SHALL record the notes path in the run's `worker.json` as `notes`. A fix round prompt SHALL tell the applier to read the notes first only when its run records `notes`; every other run, a pi run started by an older agk included, SHALL get the fix prompt as before.
+
+#### Scenario: Fix round of a pi applier
+- **GIVEN** a pi applier run D in round 1, started with `worker.json` recording `notes` `D/notes.md`
+- **WHEN** `agk apply send D note.md` writes round 2's prompt
+- **THEN** the prompt tells pi to read `D/notes.md` before working on the items
+
+#### Scenario: Fix round of a pi run started before notes
+- **GIVEN** a pi applier run D whose `worker.json` records no `notes` (started by an older agk), with no `D/notes.md`
+- **WHEN** `agk apply send D note.md` writes round 2's prompt
+- **THEN** the prompt is the fix prompt as before this change and names no notes file
+
+### Requirement: Compaction records carry a working-tree fingerprint
+Each compaction record SHALL carry `tree`, a fingerprint of the working tree of the repository that holds the run: its `HEAD` commit and the content, kind and executable bit of every tracked or untracked, not ignored, path that differs from `HEAD`, with `.agk/` excluded. When the hook cannot compute it, the record SHALL have no `tree` field and the hook SHALL still exit 0.
+
+#### Scenario: Fingerprint follows the working tree
+- **GIVEN** a pi applier whose last record has `tree` F
+- **WHEN** pi edits a tracked file, creates an untracked file outside `.agk/`, or a commit moves `HEAD`, and then completes a compaction
+- **THEN** the new record's `tree` differs from F
+
+#### Scenario: Notes do not change the fingerprint
+- **GIVEN** a pi applier whose last record has `tree` F
+- **WHEN** pi writes only `<run>/notes.md` under `.agk/` and completes a compaction
+- **THEN** the new record's `tree` is F
+
+#### Scenario: Fingerprint unavailable
+- **GIVEN** a pi applier whose repository has no commit yet, so `HEAD` names no commit
+- **WHEN** pi completes a compaction
+- **THEN** the hook appends a record without `tree` and exits 0
+
+### Requirement: No-progress compaction loop
+The hook SHALL decide that pi is in a compaction loop, rule `no-progress`, when the last 3 records of the round all carry a `tree` and it is the same in all three, whatever their `turns` and `summary_chars` and with or without `max_context`. It SHALL then end the round as for any compaction loop: marker naming `no-progress`, `stop`, outcome `needs-human` / `compaction-loop`.
+
+#### Scenario: Reading without progress
+- **GIVEN** round 1 of a pi applier with `max_context` 80000 whose records are `{"turns":10,"summary_chars":11215,"tree":"F"}` and `{"turns":8,"summary_chars":13810,"tree":"F"}`
+- **WHEN** pi completes a compaction 11 turns after the last, with a summary of 21701 characters, and the working tree still has fingerprint F
+- **THEN** the hook writes `rounds/1/compaction-loop` naming the rule `no-progress` and prints `stop`, and `agk apply wait` prints `status` `needs-human` and `reason` `compaction-loop`
+
+#### Scenario: Progress between compactions
+- **GIVEN** round 1 of a pi applier whose records carry `tree` F, F
+- **WHEN** pi completes a compaction 9 turns after the last and the working tree now has fingerprint G
+- **THEN** the hook writes no marker and prints nothing
+
+#### Scenario: Record without fingerprint breaks the run
+- **GIVEN** round 1 of a pi applier whose records are `{"turns":9,...,"tree":"F"}` and `{"turns":8,...}` without `tree`
+- **WHEN** pi completes a compaction 7 turns after the last with fingerprint F
+- **THEN** the no-progress rule does not fire

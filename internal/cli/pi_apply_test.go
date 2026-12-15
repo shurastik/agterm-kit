@@ -71,7 +71,7 @@ func TestApplyStartPiWritesTheRunConfiguration(t *testing.T) {
 		!strings.Contains(string(b), `const run = "`+dir+`";`) {
 		t.Errorf("agk-status.ts = %q, %v", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, rulesFile)); err != nil || string(b) != apply.Rules() {
+	if b, err := os.ReadFile(filepath.Join(dir, rulesFile)); err != nil || string(b) != apply.PiRules(filepath.Join(dir, "notes.md")) {
 		t.Errorf("rules = %q, %v", b, err)
 	}
 }

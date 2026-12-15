@@ -68,3 +68,57 @@ func TestCompactionWire(t *testing.T) {
 		t.Errorf("file names: %q %q", CompactionsFile, CompactionLoopFile)
 	}
 }
+
+// treed makes records with the given trees (empty: no tree), 9 turns apart.
+func treed(trees ...string) []Compaction {
+	out := make([]Compaction, len(trees))
+	for i, tr := range trees {
+		out[i] = Compaction{Turns: 9, SummaryChars: int64(1000 * (i + 1)), Tree: tr}
+	}
+	return out
+}
+
+func TestCompactionLoopNoProgress(t *testing.T) {
+	cases := []struct {
+		name    string
+		records []Compaction
+		max     int64
+		want    string
+	}{
+		{"three equal trees", treed("F", "F", "F"), 80000, LoopRuleNoProgress},
+		{"ctf records", []Compaction{
+			{Turns: 9, SummaryChars: 8846, Tree: "F"},
+			{Turns: 10, SummaryChars: 11215, Tree: "F"},
+			{Turns: 8, SummaryChars: 13810, Tree: "F"},
+		}, 80000, LoopRuleNoProgress},
+		{"no max_context", treed("F", "F", "F"), 0, LoopRuleNoProgress},
+		{"only the last three count", treed("A", "F", "F", "F"), 80000, LoopRuleNoProgress},
+		{"two equal trees", treed("F", "F"), 80000, ""},
+		{"a different tree in the last three", treed("F", "G", "F"), 80000, ""},
+		{"progress at the end", treed("F", "F", "G"), 80000, ""},
+		{"record without tree among the last three", treed("F", "", "F"), 80000, ""},
+		{"all without tree", treed("", "", ""), 80000, ""},
+		{"older equal trees do not count", treed("F", "F", "F", "G"), 80000, ""},
+		{"summary wins first", []Compaction{
+			{Turns: 9, Tree: "F"}, {Turns: 9, Tree: "F"}, {Turns: 9, SummaryChars: 90000, Tree: "F"},
+		}, 80000, LoopRuleSummary},
+		{"turns wins over no-progress", []Compaction{
+			{Turns: 1, SummaryChars: 10, Tree: "F"}, {Turns: 1, SummaryChars: 20, Tree: "F"}, {Turns: 1, SummaryChars: 30, Tree: "F"},
+		}, 80000, LoopRuleTurns},
+	}
+	for _, c := range cases {
+		if got := CompactionLoop(c.records, c.max); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCompactionWireTree(t *testing.T) {
+	b, err := json.Marshal(Compaction{Turns: 5, SummaryChars: 12000, Tree: "abc"})
+	if err != nil || string(b) != `{"turns":5,"summary_chars":12000,"tree":"abc"}` {
+		t.Fatalf("%s, %v", b, err)
+	}
+	if LoopRuleNoProgress != "no-progress" {
+		t.Errorf("rule name %q", LoopRuleNoProgress)
+	}
+}

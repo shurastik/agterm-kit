@@ -46,6 +46,20 @@ func fingerprintOf(ctx context.Context, root, mergeBase string) (string, error) 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// TreeFingerprint hashes the working tree of the repository at root against
+// its HEAD commit: the hash starts with the commit, so a commit changes it,
+// and covers every tracked or untracked, not ignored, path that differs from
+// HEAD by kind, executable bit and content. The agk run directory (.agk/) is
+// excluded, so an applier's own files never count as a change. A repository
+// without a commit is an error.
+func TreeFingerprint(ctx context.Context, root string) (string, error) {
+	head, err := gitOut(ctx, root, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return fingerprintOf(ctx, root, strings.TrimSpace(head))
+}
+
 // fingerprintLines returns the sorted "path NUL kind NUL mode NUL value\n"
 // records of the scope of the repository at root against base.
 func fingerprintLines(ctx context.Context, root, base string) ([]string, error) {

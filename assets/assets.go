@@ -37,6 +37,19 @@ var RereviewPrompt string
 //go:embed applier-rules.md
 var ApplierRules string
 
+// ApplierRulesPi is the section a pi applier's rules add to ApplierRules: its
+// window is small, so it reads per task and keeps notes. A text/template with
+// the notes file path in {{.Notes}}.
+//
+//go:embed applier-rules-pi.md
+var ApplierRulesPi string
+
+// ApplyPromptPi is the text/template of a pi applier's first round: no step
+// that reads every context file, a notes file instead.
+//
+//go:embed apply-prompt-pi.md
+var ApplyPromptPi string
+
 // ApplyPrompt is the text/template of the applier's first round.
 //
 //go:embed apply-prompt.md

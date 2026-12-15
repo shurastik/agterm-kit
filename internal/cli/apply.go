@@ -47,6 +47,11 @@ type applyState struct {
 	// refresh ("" outside agterm).
 	Autopilot        bool   `json:"autopilot,omitempty"`
 	AutopilotSession string `json:"autopilot_session,omitempty"`
+	// Notes is the absolute path of the pi applier's notes file, set when
+	// the run's rules name it. The prompts of every round take it from here,
+	// never from the harness: a pi run of an older agk has none, and its
+	// rules never mentioned the file.
+	Notes string `json:"notes,omitempty"`
 }
 
 var changeName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -139,8 +144,19 @@ func (e *Env) applierFiles(dir string, w config.Worker) (harness.ApplierFiles, e
 			return f, err
 		}
 	}
-	return f, fsx.ReplaceFile(f.Rules, []byte(apply.Rules()), 0o644)
+	rules := apply.Rules()
+	if w.Harness == config.Pi {
+		rules = apply.PiRules(notesPath(dir))
+	}
+	return f, fsx.ReplaceFile(f.Rules, []byte(rules), 0o644)
 }
+
+// notesFile is the pi applier's working notes inside its run directory, under
+// .agk/, so the working-tree fingerprint and the review scope never see it.
+const notesFile = "notes.md"
+
+// notesPath is the notes file of the apply run in dir.
+func notesPath(dir string) string { return filepath.Join(dir, notesFile) }
 
 // inlineRules reports whether the harness takes the rules in the prompt:
 // claude and pi take them in their system prompt.
@@ -235,9 +251,10 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 		st.TurnHooks = true
 	case config.Pi:
 		st.Session = e.NewSessionID()
+		st.Notes = notesPath(dir)
 	}
 	report := filepath.Join(rundir.RoundDir(dir, 1), apply.ReportFile)
-	prompt, err := apply.FirstPrompt(change, report, inlineRules(w))
+	prompt, err := apply.FirstPrompt(change, report, st.Notes, inlineRules(w))
 	if err != nil {
 		return e.errorf("render prompt: %v", err)
 	}
@@ -478,7 +495,7 @@ func (e *Env) ApplySend(ctx context.Context, args []string) int {
 	}
 	k := run.round + 1
 	report := filepath.Join(rundir.RoundDir(run.dir, k), apply.ReportFile)
-	prompt, err := apply.FixPrompt(k, string(msg), report, inlineRules(run.state.Worker))
+	prompt, err := apply.FixPrompt(k, string(msg), report, run.state.Notes, inlineRules(run.state.Worker))
 	if err != nil {
 		return e.errorf("render prompt: %v", err)
 	}

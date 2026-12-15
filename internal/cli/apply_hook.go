@@ -141,9 +141,9 @@ func sandboxed(s map[string]any, w config.Worker) {
 // land in the applier's context, Stop stdout is parsed as a decision, and a
 // failing hook must not stop the applier. `agk apply hook compaction` is the
 // pi applier's compaction report (compactionHook).
-func (e *Env) ApplyHook(_ context.Context, args []string) int {
+func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 	if len(args) > 0 && args[0] == hookCompaction {
-		return e.compactionHook(args[1:])
+		return e.compactionHook(ctx, args[1:])
 	}
 	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop && args[0] != hookFail) {
 		return ExitOK
@@ -247,8 +247,10 @@ func kickoffLineRound(dir, text string) (int, bool) {
 // decides whether pi is in a compaction loop: then it writes the round's loop
 // marker and prints "stop", which makes the extension abort pi's current
 // operation. Whatever goes wrong it prints nothing and exits 0: the hook must
-// never fail pi.
-func (e *Env) compactionHook(args []string) int {
+// never fail pi. Each record carries a fingerprint of the working tree of the
+// repository that holds the run (Env.TreeFingerprint), none when it cannot be
+// computed.
+func (e *Env) compactionHook(ctx context.Context, args []string) int {
 	if len(args) != 4 {
 		return ExitOK
 	}
@@ -276,7 +278,15 @@ func (e *Env) compactionHook(args []string) int {
 	if fi, err := os.Stat(rd); err != nil || !fi.IsDir() {
 		return ExitOK
 	}
-	records, err := appendCompaction(rd, apply.Compaction{Turns: turns, SummaryChars: chars})
+	rec := apply.Compaction{Turns: turns, SummaryChars: chars}
+	if root, err := rundir.Root(dir, rundir.Applies); err == nil && e.TreeFingerprint != nil {
+		// A failed fingerprint leaves the record without one: it then never
+		// counts toward the no-progress rule.
+		if tree, err := e.TreeFingerprint(ctx, root); err == nil {
+			rec.Tree = tree
+		}
+	}
+	records, err := appendCompaction(rd, rec)
 	if err != nil {
 		return ExitOK
 	}

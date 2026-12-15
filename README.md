@@ -704,11 +704,22 @@ switch, which drops a `max_context` set for them (see [Configuration](#configura
   not bound the summaries pi writes, so long summaries can make pi compact again on the next turn,
   or even leave the context above N, in which case pi sends it whole. Without `max_context` pi keeps
   its own window and compaction defaults.
+- **Notes and reading order.** A small window cannot hold a whole change, so a pi applier's rules
+  and round prompts differ from claude's and codex's. It reads the proposal and design once, then
+  per task only that task's entry in `tasks.md`, the spec scenarios it names and the code it
+  touches. It keeps working notes in `<run>/notes.md` (decisions, signatures and locations, the
+  task in hand), reads them at the start of every later round and after a compaction, and finds
+  the open tasks with a `grep` of `tasks.md` instead of reading the plan again. agk neither
+  creates nor reads the notes file; the run records its path as `notes` in `worker.json`, and a pi
+  run started by an older agk has none and keeps its old fix prompts.
 - **Compaction loop.** agk's pi extension reports every compaction to agk (a hidden
   `agk apply hook compaction`), which records it in `rounds/<k>/compactions.jsonl` of the round pi
-  is working on. When the last 3 compactions of a round each came at most 3 turns after the one
-  before and their summaries did not shrink, or a summary has at least `max_context` characters,
-  agk writes `rounds/<k>/compaction-loop` and the extension stops pi's turn: `agk apply wait` prints
+  is working on, with a fingerprint of the working tree (`HEAD` plus every tracked and untracked
+  change, `.agk/` excluded). When the last 3 compactions of a round each came at most 3 turns after
+  the one before and their summaries did not shrink, or a summary has at least `max_context`
+  characters, or 3 compactions in a row carry the same fingerprint (`no-progress`: pi read for two
+  full windows and changed no file; writing only its notes does not count), agk writes
+  `rounds/<k>/compaction-loop` and the extension stops pi's turn: `agk apply wait` prints
   `needs-human` with `reason` `compaction-loop` (a report the applier wrote still wins), and outside
   agterm `agk apply start` / `send` end as after any round. The companion stays open: look at the session, then close it and
   restart the change in smaller rounds, or raise `max_context`. The next round starts without loop

@@ -1,7 +1,9 @@
 This is round {{.Round}} for the change you implemented in this session. The main session decided
 that the items below must be addressed now: review findings, notes from the user, or both.
 
-<items>
+{{if .Notes}}Your context may have been compacted since the last round: read your notes file `{{.Notes}}` first.
+
+{{end}}<items>
 {{.Message}}
 </items>
 

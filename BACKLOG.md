@@ -3,6 +3,61 @@
 Known bugs and follow-ups, newest first. Each entry becomes an OpenSpec change (`/agk-explore`)
 when it is picked up.
 
+## Follow-up: `agk apply send` cannot interrupt a running turn
+
+`agk apply send` waits for the worker's turn to end (600 s by default), then types the kickoff line.
+A pi applier stuck in one endless response never ends its turn: in the ctf run `20261216-170858`
+two sends timed out after 10 minutes each and rolled `round` back from 2 to 1, and only the user's
+Esc in the companion unblocked it. Add `agk apply send --interrupt`: a flag file in the run dir that
+agk's pi status extension checks on `message_update` and answers with `ctx.abort()`, after which
+the send types the line as usual. Found while monitoring that run.
+
+## Follow-up: an aborted pi response stays in the session context
+
+When a pi turn is aborted, the aborted assistant message stays in the session (in the ctf run
+`20261216-170858` one of 932,772 characters after a 9-hour repetition loop, recorded with usage 0).
+pi's context estimate then read 296,612 tokens against a 128K window, and the next round started
+with a compaction that fit only because the Ollama runner had a 262K context. Strip or truncate
+aborted responses from what the next round sends (agk's extension, or a pi setting if one exists),
+so a loop's text never reaches the model or the summary again. Found while monitoring that run.
+
+## Follow-up: the plan review misses a task that breaks an existing test
+
+In the ctf change `smooth-own-camera` the design changed the hard-snap condition while the tasks
+required every existing test to stay green unchanged; one existing test asserted the old behaviour.
+Neither the planner nor the plan review (`agk review start --change`) caught it, and the pi applier
+spent 75 minutes in a repetition loop on the contradiction until decision D12 was sent. Have the
+plan review check that a task whose change breaks an existing test names that test and its new
+expectation. Found while monitoring the ctf run `20261216-170858`.
+
+## Follow-up: give a pi applier per-task context instead of the whole plan
+
+The ctf change `smooth-own-camera` had about 65K tokens of plan artifacts (instructions JSON, design,
+spec, tasks, proposal). The pi applier read them in full despite the prompt's "read the proposal
+and design once" rule, and its first compaction came after 9 minutes at a 128K window. Feed the
+applier the current task with the design and spec sections it names (an extension hook that injects
+them per task, or a per-task prompt), instead of relying on the model to read selectively. Found
+while monitoring the ctf run `20261216-170858`.
+
+## Follow-up: forbid worktree-mutating checks and reading secrets in the applier rules
+
+Seen in pi applier runs: `git stash` in the main checkout to check a test against the old code
+(games-tracker `20261216-084608`), backups of production files in `/tmp` for mutation checks (ctf
+`20261216-170858`), and `cat .env` that put the IGDB client secret into the session log and the
+model's context (games-tracker `20261216-084608`; the log was deleted by hand). Add to the applier
+rules: no `git stash`, checkout or other operation that rewrites the working tree to test a
+hypothesis, and never read the values of secret files (`.env*`, credentials); read their keys only.
+Found while monitoring those runs.
+
+## Upstream bug: Ollama drops the prompt cache for a matching prefix
+
+In pi applier runs on Ollama (`inkling-2-mini:26b-a5b-dflash2-nvfp4`, MLX runner) many requests log
+a matching prefix but no cached tokens (matched > 0, cached = 0) and re-process the whole prompt:
+78 such requests, about 152 minutes, in the games-tracker run `20261216-084608`; 108, about 196
+minutes including generation, in the ctf run `20261216-170858`. That is 40 to 50% of the model's
+time. Not agk's code: reproduce with a minimal client and report it to Ollama, or check whether
+another runner or setting keeps the cache. Found while monitoring those runs.
+
 ## Upstream bug: pi duplicates the `<read-files>` block on every compaction
 
 pi 1.10.0 appends `<read-files>` (and `<modified-files>`) to every compaction summary

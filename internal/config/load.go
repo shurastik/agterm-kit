@@ -80,6 +80,8 @@ type Layer struct {
 	MaxContext *int64 `toml:"max_context"`
 	// Unsandboxed lets the applier run a harness without a sandbox.
 	Unsandboxed *bool `toml:"unsandboxed"`
+	// GenerationTimeout is the applier's watchdog timeout, in seconds.
+	GenerationTimeout *int64 `toml:"generation_timeout"`
 }
 
 // File is a parsed config file.
@@ -177,6 +179,14 @@ func (l *Layer) validate(role string) error {
 	}
 	if l.MaxContext != nil && *l.MaxContext <= 0 {
 		return fmt.Errorf("%s.max_context: %d is not a positive number of tokens", role, *l.MaxContext)
+	}
+	if l.GenerationTimeout != nil {
+		if role != Applier {
+			return fmt.Errorf("%s.generation_timeout: only the applier has a generation timeout", role)
+		}
+		if *l.GenerationTimeout <= 0 {
+			return fmt.Errorf("%s.generation_timeout: %d is not a positive number of seconds", role, *l.GenerationTimeout)
+		}
 	}
 	for key, v := range map[string]*string{"harness": l.Harness, "provider": l.Provider, "model": l.Model, "effort": l.Effort, "permission_mode": l.PermissionMode} {
 		if v != nil {

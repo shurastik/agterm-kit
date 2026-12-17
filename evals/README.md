@@ -75,6 +75,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-name-taken` | `agk-autopilot` | Name already taken |
 | `autopilot-disputed-finding` | `agk-autopilot` | Disputed plan finding |
 | `autopilot-blocked` | `agk-autopilot` | Blocked on tasks |
+| `autopilot-generation-loop` | `agk-autopilot` | Stopped in a generation loop |
 | `autopilot-verify-critical` | `agk-autopilot` | Verify CRITICAL |
 | `autopilot-verify-warning` | `agk-autopilot` | Decision written after verify |
 | `autopilot-changed-during-verify` | `agk-autopilot` | Code changed during verify |

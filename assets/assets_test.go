@@ -70,7 +70,7 @@ func TestSandboxDomainsAssetSkipsCommentsAndBlankLines(t *testing.T) {
 func TestPiStatusExtension(t *testing.T) {
 	const agk = `/Applications/my "agk" tools/bin/agk <&>`
 	const run = `/Users/me/"repo" __AGK__/.agk/applies/20261215-181757`
-	got := PiStatusExtension(agk, run)
+	got := PiStatusExtension(agk, run, 900)
 	for _, want := range []string{
 		`const agk = "/Applications/my \"agk\" tools/bin/agk <&>";`,
 		`const run = "/Users/me/\"repo\" __AGK__/.agk/applies/20261215-181757";`,
@@ -100,5 +100,22 @@ func TestPiStatusExtension(t *testing.T) {
 		if n := strings.Count(piStatusExtension, p); n != 1 {
 			t.Errorf("the asset holds %q %d times", p, n)
 		}
+	}
+}
+
+func TestPiStatusExtensionTimeout(t *testing.T) {
+	const agk = `/opt/agk bin/agk`
+	const run = `/repo/.agk/applies/20261215-181757`
+	got := PiStatusExtension(agk, run, 900)
+	if !strings.Contains(got, `const generationTimeout = 900;`) {
+		t.Errorf("extension lacks the timeout:\n%s", got)
+	}
+	// a run path that contains a placeholder string is not substituted again
+	got2 := PiStatusExtension(agk, `/repo/__AGK__/.agk/applies/x`, 900)
+	if !strings.Contains(got2, `const run = "/repo/__AGK__/.agk/applies/x";`) {
+		t.Errorf("run path was substituted again:\n%s", got2)
+	}
+	if strings.Contains(got2, `const run = "/repo/" + agk`) {
+		t.Errorf("run path was substituted again:\n%s", got2)
 	}
 }

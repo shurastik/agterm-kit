@@ -65,7 +65,7 @@ func TestApplyStartClaudeApplierCompanionOnOllama(t *testing.T) {
 		agtermtest.Call{Method: "Wait", Args: []string{"COMP-1", "active,completed,blocked", "1m0s"}},
 	)
 	s := readApplyState(t, dir)
-	want := config.Worker{Harness: "claude", Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits", Endpoint: "http://localhost:11434"}
+	want := config.Worker{Harness: "claude", Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits", Endpoint: "http://localhost:11434", GenerationTimeout: 900}
 	if !reflect.DeepEqual(s.Worker, want) || !s.TurnHooks {
 		t.Fatalf("worker.json = %+v", s)
 	}
@@ -215,7 +215,7 @@ func TestApplyInlineRoundsOnOllama(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, h.err)
 	}
 	dir := applyDir(root)
-	want := config.Worker{Harness: "claude", Provider: "ollama", Model: "m", PermissionMode: "acceptEdits", Endpoint: "http://localhost:11434"}
+	want := config.Worker{Harness: "claude", Provider: "ollama", Model: "m", PermissionMode: "acceptEdits", Endpoint: "http://localhost:11434", GenerationTimeout: 900}
 	if len(claude.headless) != 1 || !reflect.DeepEqual(claude.headless[0].Worker, want) {
 		t.Fatalf("headless = %+v", claude.headless)
 	}

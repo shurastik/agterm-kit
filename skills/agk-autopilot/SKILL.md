@@ -199,11 +199,15 @@ On the applier's report:
 
 ### Applier blocked
 
-The report names `problem` and `artifact`. Read the competing readings it names, decide, and:
+A `blocked` with `reason` `generation-loop` names no artifact: the applier looped in its own
+generation (too long, a repeated paragraph or a `length` stop) and agk stopped its turn. Read the
+quoted end of the response in `problem` and decide what the applier was stuck on; resolve it the
+same way, editing an artifact only when the decision changes one. The report names `problem` and
+`artifact`. Read the competing readings it names, decide, and:
 
 1. For `artifact` `proposal`, `specs`, `design` or `tasks`: edit that artifact. For `finding`: decide
    the finding as in step 4 (act on it, or set it aside); no artifact needs to change unless you
-   change one.
+   change one. For a `generation-loop` block: edit an artifact only when the decision changes one.
 2. Append a decision (`[scope]` or `[impl]`) to `decisions.md`.
 3. Every edit of a planning artifact, `decisions.md` included, passes a plan review round before the
    applier gets the note:

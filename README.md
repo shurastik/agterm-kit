@@ -63,6 +63,12 @@ The loop, with the agent skills driving it:
 `/agk-autopilot <idea>` runs steps 1 to 4 and the verify step unattended; see
 [Autopilot](#autopilot).
 
+The applier reports every round in a file. A `blocked` report means it stopped instead of guessing:
+the design, the tasks or the rules contradict something existing (code, a test, a gate), a gate
+fails for a reason outside the change, or it goes back and forth on one question. It names the
+competing readings and the files that carry them, and it never works around the contradiction or
+widens the change to resolve it.
+
 Every round is a directory under `.agk/` in the repository (gitignored once `agk setup` has added
 `.agk/` to your global git ignore), so the state survives a restart of any of the sessions.
 
@@ -182,8 +188,9 @@ agk review wait <run dir>                # {"status":"completed|blocked|needs-hu
 `"started": false` means the worker did not report within a minute, usually a folder-trust or login
 prompt in its companion: answer it there, then wait. `needs-human` means the worker needs you in its
 companion: a question, a permission prompt (`reason` `permission`), a turn that ended without its
-report or findings file (`no-report` / `no-output`), or a pi applier stopped in a compaction loop
-(`compaction-loop`, see the pi applier below). Wait again once it is done: `agk apply wait`
+report or findings file (`no-report` / `no-output`), a pi applier stopped in a compaction loop
+(`compaction-loop`, see the pi applier below) or whose round before also ended on a generation loop
+without a report (`generation-loop`, see the pi applier below). Wait again once it is done: `agk apply wait`
 records the `needs-human` it printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
 situation blocks until something changes (the prompt is answered, the applier starts a new turn, the
 report is written, the companion is closed) or the timeout passes, then decides as usual; a new
@@ -476,6 +483,7 @@ worktree = false               # applier only; default false: implement in a git
 sandbox_domains = []           # claude applier on Ollama only; extra hosts its sandbox may reach
 max_context = 200000           # optional; tokens at which the harness starts compacting
 unsandboxed = false            # applier only; default false: allow a harness with no sandbox (pi)
+generation_timeout = 900       # applier only; default 900: seconds a pi turn may run before the watchdog stops it
 
 [reviewer]
 harness = "codex"              # claude | codex
@@ -490,8 +498,8 @@ error. Values must not contain a backslash or a line break. `permission_mode` ex
 override it for one run). It defaults to `false`, so nothing changes until you set it; put
 `worktree = true` in `~/.config/agk/config.toml` to have it in every repository.
 
-`max_context` (both tables) and `unsandboxed` (`[applier]` only) are set in config files only; no
-flag sets them.
+`max_context` (both tables), `unsandboxed` and `generation_timeout` (`[applier]` only) are set in
+config files only; no flag sets them.
 
 - **`max_context`** is a whole number of tokens, unset by default: the context size at which the
   worker's harness starts compacting the conversation. It is a compaction trigger, **not a hard
@@ -510,6 +518,9 @@ flag sets them.
 - **`unsandboxed`** is a boolean, default `false`: your consent to run an applier harness that has no
   sandbox and no permission prompts, which today means [`pi`](#local-models-ollama). It has no effect
   on a `claude` or `codex` applier.
+- **`generation_timeout`** is a whole number of seconds, default 900: the watchdog timeout of a pi
+  applier's turn (see the pi applier below). It is a config file only and applies to the applier only;
+  it has no effect on a `claude` or `codex` applier.
 
 `agk config` prints the resolved settings of both workers as JSON, with the source of every value
 (`flag`, a file path or `default`), so you can see which layer won:
@@ -534,9 +545,11 @@ The last one prints (with nothing configured in files):
     "worktree": false,
     "sandbox_domains": [],
     "unsandboxed": false,
+    "generation_timeout": 900,
     "sources": {
       "effort": "default",
       "extra_args": "default",
+      "generation_timeout": "default",
       "harness": "flag",
       "max_context": "default",
       "model": "flag",
@@ -712,6 +725,23 @@ switch, which drops a `max_context` set for them (see [Configuration](#configura
   the open tasks with a `grep` of `tasks.md` instead of reading the plan again. agk neither
   creates nor reads the notes file; the run records its path as `notes` in `worker.json`, and a pi
   run started by an older agk has none and keeps its old fix prompts.
+- **Output cap.** agk passes the model a `maxTokens` of max_context/4 (or 32768 with no
+  `max_context`), and the Ollama provider a `compat` entry so Ollama reads it as `max_tokens`. A
+  response that runs out of budget is cut off by the provider instead of growing until the context
+  is full.
+- **Generation loop.** agk's pi extension watches each response and stops the turn when one of three
+  rules fires, each at most once per response: `timeout` — no `message_update` for
+  `generation_timeout` seconds (the clock starts at the first update of the response and stops at
+  the first tool call, so a long prefill does not count); `repeat` — a paragraph of at least 80
+  characters (thinking and text deltas, whitespace-collapsed) repeats three times; `length` — the
+  response ends with `stopReason` `length`. On a fire the extension runs a hidden
+  `agk apply hook generation` (`rounds/<k>/generation-loop` records the rule and the tail of the
+  response, the last 2000 characters) and stops pi's turn when the hook says `stop`; a hook that
+  cannot run still ends the response through the output cap. `agk apply wait` then prints
+  `blocked` with `reason` `generation-loop` (a report the applier wrote still wins), naming no
+  artifact: `problem` quotes the end of the response, so the reason is visible in the report. A
+  `needs-human` with `reason` `generation-loop` means the applier's round before also ended on a
+  generation loop without a report, so the note did not help. The companion stays open.
 - **Compaction loop.** agk's pi extension reports every compaction to agk (a hidden
   `agk apply hook compaction`), which records it in `rounds/<k>/compactions.jsonl` of the round pi
   is working on, with a fingerprint of the working tree (`HEAD` plus every tracked and untracked

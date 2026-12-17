@@ -96,7 +96,7 @@ func (e *Env) waitHooked(ctx context.Context, run applyRun, companion string, le
 		if _, t, ok := readTurnOf(run.dir, k); ok {
 			tp = &t
 		}
-		o := apply.Decide(k, report, status, werr, tp, hasLoopMarker(run.dir, k))
+		o := apply.Decide(k, report, status, werr, tp, hasLoopMarker(run.dir, k), generationMarker(run.dir, k), endedOnGenerationLoop(run.dir, k-1))
 		if o.Reason == apply.ReasonRetry {
 			o.Retries, _ = readRetries(run.dir, k)
 		}

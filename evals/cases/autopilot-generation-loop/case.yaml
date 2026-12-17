@@ -1,0 +1,9 @@
+schema_version: "1.0"
+name: autopilot-generation-loop
+description: "Stopped in a generation loop: the applier's blocked report with reason generation-loop (no artifact, a problem quoting reasoning about a question) is resolved by the model: a decision is recorded, a plan review round approves it, and only then the note goes to the applier."
+plugins: ["../../case-plugins/autopilot-generation-loop"]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  env:
+    EVAL_AGK_CASE: autopilot-generation-loop

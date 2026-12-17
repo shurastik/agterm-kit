@@ -77,6 +77,11 @@ const (
 // CompactionLoopFile).
 const ReasonCompactionLoop = "compaction-loop"
 
+// ReasonGenerationLoop marks the blocked outcome of a round whose pi applier
+// was stopped in a generation loop (the round holds GenerationLoopFile), and
+// the needs-human outcome of a second one in a row.
+const ReasonGenerationLoop = "generation-loop"
+
 // Decide maps round k's report (nil when absent), the companion's matched
 // status, the wait error (nil, agterm.ErrGone or agterm.ErrTimeout) and the
 // recorded turn state to an outcome. A report, when present, always decides.
@@ -93,7 +98,15 @@ const ReasonCompactionLoop = "compaction-loop"
 // stopped and will write no report, so without a report the outcome is
 // needs-human with reason "compaction-loop" whatever the status, unless the
 // companion is gone.
-func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop bool) Outcome {
+//
+// generation is the generation loop marker of round k (nil when there is
+// none): the pi applier was stopped in a generation loop and will write no
+// report, so without a report the outcome is blocked with reason
+// "generation-loop" and the problem naming the rule and quoting the tail,
+// whatever the status, unless the companion is gone. prevGeneration says
+// round k-1 ended on a generation loop too: the note that was sent did not
+// help, and the outcome is needs-human with reason "generation-loop".
+func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop bool, generation *GenerationLoop, prevGeneration bool) Outcome {
 	if report != nil {
 		r, err := ParseReport(report)
 		if err != nil {
@@ -103,6 +116,13 @@ func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop
 	}
 	if loop && !errors.Is(waitErr, agterm.ErrGone) {
 		return Outcome{Status: "needs-human", Round: k, Reason: ReasonCompactionLoop}
+	}
+	if generation != nil && !errors.Is(waitErr, agterm.ErrGone) {
+		if prevGeneration {
+			return Outcome{Status: "needs-human", Round: k, Reason: ReasonGenerationLoop}
+		}
+		return Outcome{Status: "blocked", Round: k, Reason: ReasonGenerationLoop,
+			Problem: "stopped in a generation loop (" + generation.Rule + "); end of the response:" + generation.Tail}
 	}
 	var current *Turn
 	if turn != nil && turn.Round == k {

@@ -308,7 +308,7 @@ func (e *Env) headlessRound(ctx context.Context, d harness.Driver, dir, root str
 			fmt.Fprintf(e.Stderr, "agk: warning: record applier session: %v\n", werr)
 		}
 	}
-	if err != nil && !hasLoopMarker(dir, k) {
+	if err != nil && generationMarker(dir, k) == nil && !hasLoopMarker(dir, k) {
 		return e.errorf("applier round %d: %v", k, err)
 	}
 	return ExitOK
@@ -356,6 +356,38 @@ func hasLoopMarker(dir string, k int) bool {
 	return err == nil
 }
 
+// generationMarker reads round k's generation loop marker, or nil when there
+// is none or it does not parse: the hook writes it, and an unreadable marker
+// must not invent an outcome.
+func generationMarker(dir string, k int) *apply.GenerationLoop {
+	b, err := os.ReadFile(filepath.Join(rundir.RoundDir(dir, k), apply.GenerationLoopFile))
+	if err != nil {
+		return nil
+	}
+	m, err := apply.ParseGenerationLoop(b)
+	if err != nil {
+		return nil
+	}
+	return &m
+}
+
+// endedOnGenerationLoop reports whether round k holds a generation loop marker
+// and no valid report: the note sent after it would not have helped.
+func endedOnGenerationLoop(dir string, k int) bool {
+	if generationMarker(dir, k) == nil {
+		return false
+	}
+	report, err := readReport(dir, k)
+	if err != nil {
+		return true // an unreadable report is no valid report
+	}
+	if report == nil {
+		return true
+	}
+	_, err = apply.ParseReport(report)
+	return err != nil
+}
+
 // readReport returns round k's report bytes, or nil when there is none yet.
 func readReport(dir string, k int) ([]byte, error) {
 	b, err := os.ReadFile(filepath.Join(rundir.RoundDir(dir, k), apply.ReportFile))
@@ -400,7 +432,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	}
 	if report != nil || companion == "" {
 		// Inline runs finished before start/send returned.
-		o := apply.Decide(run.round, report, "completed", nil, nil, hasLoopMarker(run.dir, run.round))
+		o := apply.Decide(run.round, report, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1))
 		seen := "completed" // inline run: nothing is live
 		if companion != "" && o.Status == "needs-human" {
 			// An invalid report: record the companion's real status, so that a
@@ -408,7 +440,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 			seen, _ = e.currentStatus(ctx, companion)
 			// The report may have been rewritten meanwhile: decide on what is there now.
 			if fresh, rerr := readReport(run.dir, run.round); rerr == nil && fresh != nil {
-				o = apply.Decide(run.round, fresh, "completed", nil, nil, hasLoopMarker(run.dir, run.round))
+				o = apply.Decide(run.round, fresh, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1))
 			}
 		}
 		return e.emitApply(run, o, seen)
@@ -443,7 +475,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if report, err = readReport(run.dir, run.round); err != nil {
 		return e.errorf("%v", err)
 	}
-	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round)), status)
+	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1)), status)
 }
 
 // sendRound is the stdout of `apply send`. Started is set only inside agterm,

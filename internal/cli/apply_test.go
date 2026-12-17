@@ -53,7 +53,7 @@ func TestApplyStartClaude(t *testing.T) {
 	}
 	dir := applyDir(root)
 	s := readApplyState(t, dir)
-	if s.Change != "add-auth" || s.Session != "SESS-NEW" || !reflect.DeepEqual(s.Worker, config.Worker{Harness: "claude", PermissionMode: "auto"}) {
+	if s.Change != "add-auth" || s.Session != "SESS-NEW" || !reflect.DeepEqual(s.Worker, config.Worker{Harness: "claude", PermissionMode: "auto", GenerationTimeout: 900}) {
 		t.Fatalf("worker.json = %+v", s)
 	}
 	if k, _ := rundir.Round(dir); k != 1 {
@@ -71,7 +71,7 @@ func TestApplyStartClaude(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, rulesFile)); string(b) != apply.Rules() {
 		t.Fatal("rules file missing")
 	}
-	wantSettings, err := applierSettings("/usr/local/bin/agk", dir, config.Worker{Harness: "claude", PermissionMode: "auto"})
+	wantSettings, err := applierSettings("/usr/local/bin/agk", dir, config.Worker{Harness: "claude", PermissionMode: "auto", GenerationTimeout: 900})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestApplyInline(t *testing.T) {
 	}
 	dir := applyDir(root)
 	prompt := filepath.Join(dir, "rounds", "1", "prompt.md")
-	want := harness.Turn{Worker: config.Worker{Harness: "claude", PermissionMode: "auto"}, Root: root,
+	want := harness.Turn{Worker: config.Worker{Harness: "claude", PermissionMode: "auto", GenerationTimeout: 900}, Root: root,
 		Dir: filepath.Join(dir, "rounds", "1"), Log: applierLog, Prompt: "Read " + prompt + " and follow it.", Session: "SESS-NEW"}
 	if len(claude.headless) != 1 || !reflect.DeepEqual(claude.headless[0], want) {
 		t.Fatalf("headless = %+v", claude.headless)

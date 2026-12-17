@@ -79,6 +79,7 @@ type shownWorker struct {
 	SandboxDomains *[]string         `json:"sandbox_domains,omitempty"`
 	MaxContext     int64             `json:"max_context,omitempty"`
 	Unsandboxed    *bool             `json:"unsandboxed,omitempty"`
+	GenerationTimeout *int64         `json:"generation_timeout,omitempty"`
 	Sources        map[string]string `json:"sources"`
 }
 
@@ -98,6 +99,10 @@ func show(w config.Worker, src map[string]string) shownWorker {
 	if _, ok := src["unsandboxed"]; ok {
 		u := w.Unsandboxed
 		s.Unsandboxed = &u
+	}
+	if _, ok := src["generation_timeout"]; ok {
+		t := w.GenerationTimeout
+		s.GenerationTimeout = &t
 	}
 	if _, ok := src["sandbox_domains"]; ok {
 		d := w.SandboxDomains

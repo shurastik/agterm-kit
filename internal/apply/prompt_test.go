@@ -153,3 +153,23 @@ func TestFixPromptPiReadsTheNotesFirst(t *testing.T) {
 		t.Errorf("fix prompt does not tell to read the notes: %q", p)
 	}
 }
+
+func TestRulesContradiction(t *testing.T) {
+	r := strings.ToLower(rulesWhitespaceCollapsed(Rules()))
+	for _, want := range []string{
+		"contradiction",
+		"both sides",
+		"outside the change",
+		"back and forth",
+		"widen scope",
+		"work around",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("rules lack %q", want)
+		}
+	}
+}
+
+func rulesWhitespaceCollapsed(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}

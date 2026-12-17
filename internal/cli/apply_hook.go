@@ -32,6 +32,9 @@ const (
 	// hookCompaction is not a claude hook: the pi applier's extension runs it
 	// after every compaction pi completes.
 	hookCompaction = "compaction"
+	// hookGeneration is not a claude hook either: the pi applier's extension
+	// runs it when a generation rule fires.
+	hookGeneration = "generation"
 )
 
 // applierSettings is the settings layer of a claude applier: the deny rules of
@@ -144,6 +147,9 @@ func sandboxed(s map[string]any, w config.Worker) {
 func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 	if len(args) > 0 && args[0] == hookCompaction {
 		return e.compactionHook(ctx, args[1:])
+	}
+	if len(args) > 0 && args[0] == hookGeneration {
+		return e.generationHook(ctx, args[1:])
 	}
 	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop && args[0] != hookFail) {
 		return ExitOK
@@ -296,6 +302,43 @@ func (e *Env) compactionHook(ctx context.Context, args []string) int {
 	}
 	b, _ := json.Marshal(map[string]string{"rule": rule}) // a map of strings always encodes
 	if fsx.ReplaceFile(filepath.Join(rd, apply.CompactionLoopFile), append(b, '\n'), 0o644) != nil {
+		return ExitOK // no marker, no stop: the outcome could not name the loop
+	}
+	fmt.Fprintln(e.Stdout, "stop")
+	return ExitOK
+}
+
+// generationHook implements the hidden `agk apply hook generation <run-dir>
+// <rule> <kickoff> <tail>`. The pi applier's extension runs it when a
+// generation rule fires. It writes the round the kickoff line names
+// (never the run's current round, which `agk apply send` moves before the
+// turn of the previous round ends) a marker {"rule": ..., "tail": ...} and
+// prints "stop", which makes the extension abort pi's current operation.
+// The tail is cut to its last 2000 characters here as well, rune-safe, so a
+// direct call cannot make the marker large. Whatever goes wrong it prints
+// nothing and exits 0: the hook must never fail pi.
+func (e *Env) generationHook(ctx context.Context, args []string) int {
+	if len(args) != 4 {
+		return ExitOK
+	}
+	dir, rule, kickoff, tail := args[0], args[1], args[2], args[3]
+	if !apply.KnownGenerationRule(rule) {
+		return ExitOK
+	}
+	if _, err := rundir.Root(dir, rundir.Applies); err != nil {
+		return ExitOK
+	}
+	k, ok := kickoffLineRound(dir, kickoff)
+	if !ok {
+		return ExitOK
+	}
+	rd := rundir.RoundDir(dir, k)
+	if fi, err := os.Stat(rd); err != nil || !fi.IsDir() {
+		return ExitOK
+	}
+	marker := apply.GenerationLoop{Rule: rule, Tail: apply.GenerationTail(tail)}
+	b, _ := json.Marshal(marker) // a GenerationLoop of strings always encodes
+	if fsx.ReplaceFile(filepath.Join(rd, apply.GenerationLoopFile), append(b, '\n'), 0o644) != nil {
 		return ExitOK // no marker, no stop: the outcome could not name the loop
 	}
 	fmt.Fprintln(e.Stdout, "stop")

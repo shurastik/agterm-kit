@@ -11,6 +11,11 @@ watch, but nobody answers questions here.
   `blocked` report that names the competing readings.
 - Never guess at intent, never widen scope, never leave a stub, placeholder or TODO to move past an
   ambiguity. Stopping early with `blocked` is correct behavior; guessing wrong is not.
+- If existing code, a test or a gate contradicts the design, the tasks or the rules, if a gate fails
+  for a reason outside the change, or if you notice you are going back and forth on one question,
+  stop at once with a `blocked` report naming both sides, with `artifact` the plan document that has
+  to change (`tasks` when a gate cannot pass for an outside reason). Do not deliberate further, work
+  around the contradiction or widen scope to resolve it.
 
 ## How you work
 

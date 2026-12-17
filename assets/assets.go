@@ -5,6 +5,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -99,19 +100,26 @@ var ReviewFixupPrompt string
 //go:embed pi-status-extension.ts
 var piStatusExtension string
 
-// Placeholders of the extension: the agk executable path and the apply run
-// directory.
+// Placeholders of the extension: the agk executable path, the apply run
+// directory and the generation timeout.
 const (
-	piAgkPlaceholder = "__AGK__"
-	piRunPlaceholder = "__AGK_RUN__"
+	piAgkPlaceholder    = "__AGK__"
+	piRunPlaceholder    = "__AGK_RUN__"
+	piTimeoutPlaceholder = "__AGK_TIMEOUT__"
 )
 
 // PiStatusExtension is the pi extension of a pi applier: it sets the agent
-// status and reports every compaction by running the agk binary at path agk
-// for the apply run in directory run. Both are written into it as JSON
-// strings, in one pass, so neither value is substituted again.
-func PiStatusExtension(agk, run string) string {
-	return strings.NewReplacer(piRunPlaceholder, jsString(run), piAgkPlaceholder, jsString(agk)).Replace(piStatusExtension)
+// status, reports every compaction by running the agk binary at path agk for
+// the apply run in directory run, and guards the run's generation by
+// stopping pi when the timeout, a repeated paragraph or a length cut is
+// reached. agk and run are written into it as JSON strings and timeout as a
+// number, in one pass, so neither value is substituted again.
+func PiStatusExtension(agk, run string, timeout int64) string {
+	return strings.NewReplacer(
+		piRunPlaceholder, jsString(run),
+		piAgkPlaceholder, jsString(agk),
+		piTimeoutPlaceholder, strconv.FormatInt(timeout, 10),
+	).Replace(piStatusExtension)
 }
 
 // jsString is s as a JSON string literal, which is also a JavaScript one.

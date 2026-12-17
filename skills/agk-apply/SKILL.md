@@ -82,6 +82,10 @@ in.
      workflow, usually with the review (`agk-review` skill).
    - `blocked`: the applier stopped instead of guessing. Show the user `problem` and `artifact`
      (`proposal`, `specs`, `design`, `tasks` or `finding`); once the artifact is fixed, send a note
+     (step 3) to continue. A `blocked` with `reason` `generation-loop` (pi applier only) names no
+     artifact: the applier looped in its own generation (too long, a repeated paragraph or a
+     `length` stop) and agk stopped its turn. Read the quoted end of the response in `problem`,
+     decide what the applier was stuck on (or show the question to the user), and send a note
      (step 3) to continue.
    - `needs-human`: `reason` `permission` (a permission prompt is open in the companion),
      `no-report` (the turn ended without a report, often a question), `invalid-report` or
@@ -91,7 +95,9 @@ in.
      instead of working (too often, with ever-growing summaries, or reading without changing a
      file for 3 compactions in a row), so agk stopped its turn; tell the user to look at the session and decide:
      close it and restart the change in smaller rounds, or raise `max_context`. A note sent into
-     the same session usually loops again. A wait again on a `needs-human` that nothing has changed
+     the same session usually loops again. `generation-loop` (pi applier only): the applier's
+     round before also ended on a generation loop without a report, so the note did not help;
+     tell the user to look at the session and decide what to do. A wait again on a `needs-human` that nothing has changed
      since does not return at once: it blocks until the prompt is answered, the applier moves (a
      new turn, the report) or the timeout passes, so start it in the background right after telling
      the user.

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,8 @@ const extensionHarness = `
 const scenario = JSON.parse(process.argv[2]);
 if (scenario.agterm) process.env.AGTERM_SESSION_ID = "S-1";
 else delete process.env.AGTERM_SESSION_ID;
+let now = 1_000_000;
+Date.now = () => now;
 const handlers = {};
 const execs = [];
 const errors = [];
@@ -38,12 +41,21 @@ const ctx = { abort() { aborts++; } };
 const ext = (await import("./agk-status.ts")).default;
 ext(pi);
 for (const step of scenario.steps) {
+  if (step.on === "advance") { now += step.ms; continue; }
   let event;
   switch (step.on) {
     case "input": event = { type: "input", text: step.text, source: "interactive" }; break;
     case "session_compact":
       event = { type: "session_compact", compactionEntry: { type: "compaction", summary: step.summary },
         fromExtension: false, reason: "threshold", willRetry: false };
+      break;
+    case "message_update":
+      event = { type: "message_update", message: {}, assistantMessageEvent: step.kind === "toolcall_start"
+        ? { type: "toolcall_start", contentIndex: 0, partial: {} }
+        : { type: step.kind, contentIndex: 0, delta: step.delta, partial: {} } };
+      break;
+    case "message_end":
+      event = { type: "message_end", message: { stopReason: step.stopReason } };
       break;
     default: event = { type: step.on };
   }
@@ -60,9 +72,13 @@ process.stdout.write(JSON.stringify({ execs, aborts, errors }));
 `
 
 type extStep struct {
-	On      string `json:"on"`
-	Text    string `json:"text,omitempty"`
-	Summary string `json:"summary,omitempty"`
+	On         string `json:"on"`
+	Text       string `json:"text,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Delta      string `json:"delta,omitempty"`
+	StopReason string `json:"stopReason,omitempty"`
+	Ms         int64  `json:"ms,omitempty"`
 }
 
 type extAnswer struct {
@@ -72,6 +88,7 @@ type extAnswer struct {
 
 type extScenario struct {
 	Agterm  bool        `json:"agterm"`
+	Timeout int64       `json:"timeout"`
 	Answers []extAnswer `json:"answers"`
 	Steps   []extStep   `json:"steps"`
 }
@@ -99,8 +116,12 @@ func runExtension(t *testing.T, s extScenario) extResult {
 		t.Skip("node is not on PATH")
 	}
 	dir := t.TempDir()
+	timeout := s.Timeout
+	if timeout == 0 {
+		timeout = 900
+	}
 	files := map[string]string{
-		"agk-status.ts": PiStatusExtension(extAgk, extRun),
+		"agk-status.ts": PiStatusExtension(extAgk, extRun, timeout),
 		"package.json":  `{"type":"module"}`,
 		"harness.mjs":   extensionHarness,
 	}
@@ -253,5 +274,253 @@ func TestPiExtensionKeepsTheKickoffOnOtherInput(t *testing.T) {
 		if want := []extExec{hookCall("1", "1", tc.want)}; !reflect.DeepEqual(r.Execs, want) {
 			t.Errorf("%s: execs = %+v\nwant %+v", tc.name, r.Execs, want)
 		}
+	}
+}
+
+func genHookCall(rule, kickoff, tail string) extExec {
+	return extExec{Command: extAgk, Args: []string{"apply", "hook", "generation", extRun, rule, kickoff, tail}}
+}
+
+func TestPiExtensionTimeout(t *testing.T) {
+	k := kickoffLine("1")
+	r := runExtension(t, extScenario{
+		Timeout: 1, // one second
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps: []extStep{
+			{On: "input", Text: k},
+			{On: "message_update", Kind: "thinking_delta", Delta: "thinking"},
+			{On: "advance", Ms: 2000},
+			{On: "message_update", Kind: "text_delta", Delta: "more"},
+		},
+	})
+	want := []extExec{genHookCall("timeout", k, "thinkingmore")}
+	if !reflect.DeepEqual(r.Execs, want) {
+		t.Errorf("execs = %+v\nwant %+v", r.Execs, want)
+	}
+	if r.Aborts != 1 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionTimeoutStopsAtToolCall(t *testing.T) {
+	k := kickoffLine("1")
+	r := runExtension(t, extScenario{
+		Timeout: 1,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps: []extStep{
+			{On: "input", Text: k},
+			{On: "message_update", Kind: "thinking_delta", Delta: "thinking"},
+			{On: "message_update", Kind: "toolcall_start"},
+			{On: "advance", Ms: 5000},
+			{On: "message_update", Kind: "text_delta", Delta: "more"},
+		},
+	})
+	if len(r.Execs) != 0 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+	if r.Aborts != 0 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionRepeatParagraph(t *testing.T) {
+	k := kickoffLine("1")
+	p80 := strings.Repeat("a", 80)
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	// the third occurrence fires, the second does not
+	want := []extExec{genHookCall("repeat", k, strings.Repeat("a", 80)+"\n\n"+strings.Repeat("a", 80)+"\n\n"+strings.Repeat("a", 80)+"\n\n")}
+	if !reflect.DeepEqual(r.Execs, want) {
+		t.Errorf("execs = %+v\nwant %+v", r.Execs, want)
+	}
+	if r.Aborts != 1 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionRepeatParagraphTooShort(t *testing.T) {
+	k := kickoffLine("1")
+	p79 := strings.Repeat("a", 79)
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p79 + "\n\n"})
+	}
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	if len(r.Execs) != 0 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+}
+
+func TestPiExtensionShortLineRepeated(t *testing.T) {
+	k := kickoffLine("1")
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 5; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: "short line\n\n"})
+	}
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	if len(r.Execs) != 0 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+}
+
+func TestPiExtensionLengthStopReason(t *testing.T) {
+	k := kickoffLine("1")
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps: []extStep{
+			{On: "input", Text: k},
+			{On: "message_update", Kind: "text_delta", Delta: "some text"},
+			{On: "message_end", StopReason: "length"},
+		},
+	})
+	want := []extExec{genHookCall("length", k, "some text")}
+	if !reflect.DeepEqual(r.Execs, want) {
+		t.Errorf("execs = %+v\nwant %+v", r.Execs, want)
+	}
+	if r.Aborts != 1 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionTailIsLast2000Chars(t *testing.T) {
+	k := kickoffLine("1")
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}},
+		Steps: []extStep{
+			{On: "input", Text: k},
+			{On: "message_update", Kind: "thinking_delta", Delta: strings.Repeat("x", 1500)},
+			{On: "message_update", Kind: "text_delta", Delta: strings.Repeat("y", 1500)},
+			{On: "message_end", StopReason: "length"},
+		},
+	})
+	want := []extExec{genHookCall("length", k, strings.Repeat("x", 500)+strings.Repeat("y", 1500))}
+	if !reflect.DeepEqual(r.Execs, want) {
+		t.Errorf("execs = %+v\nwant %+v", r.Execs, want)
+	}
+}
+
+func TestPiExtensionSwallowsTheHookFailure(t *testing.T) {
+	k := kickoffLine("1")
+	for _, a := range []extAnswer{{}, {Throw: true}} {
+		r := runExtension(t, extScenario{
+			Timeout: 1,
+			Answers: []extAnswer{a},
+			Steps: []extStep{
+				{On: "input", Text: k},
+				{On: "message_update", Kind: "thinking_delta", Delta: "thinking"},
+				{On: "advance", Ms: 2000},
+				{On: "message_update", Kind: "text_delta", Delta: "more"},
+			},
+		})
+		if r.Aborts != 0 {
+			t.Errorf("answers %+v: aborts = %d", a, r.Aborts)
+		}
+		if len(r.Execs) != 1 {
+			t.Errorf("answers %+v: execs = %+v", a, r.Execs)
+		}
+	}
+}
+
+func TestPiExtensionFiresOncePerResponse(t *testing.T) {
+	k := kickoffLine("1")
+	p80 := strings.Repeat("a", 80)
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "stop"})
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "stop"})
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: "stop\n"}, {Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	if len(r.Execs) != 2 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+	if r.Aborts != 2 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionFiresOncePerResponseAfterEmptyAnswer(t *testing.T) {
+	k := kickoffLine("1")
+	p80 := strings.Repeat("a", 80)
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 6; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "length"})
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "stop"})
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Stdout: ""}, {Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	if len(r.Execs) != 2 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+	if r.Execs[0].Args[4] != "repeat" {
+		t.Errorf("first exec rule = %q", r.Execs[0].Args[4])
+	}
+	if r.Execs[1].Args[4] != "repeat" {
+		t.Errorf("second exec rule = %q", r.Execs[1].Args[4])
+	}
+	if r.Aborts != 1 {
+		t.Errorf("aborts = %d", r.Aborts)
+	}
+}
+
+func TestPiExtensionFiresOncePerResponseAfterThrow(t *testing.T) {
+	k := kickoffLine("1")
+	p80 := strings.Repeat("a", 80)
+	steps := []extStep{{On: "input", Text: k}}
+	for i := 0; i < 6; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "length"})
+	for i := 0; i < 3; i++ {
+		steps = append(steps, extStep{On: "message_update", Kind: "text_delta", Delta: p80 + "\n\n"})
+	}
+	steps = append(steps, extStep{On: "message_end", StopReason: "stop"})
+	r := runExtension(t, extScenario{
+		Timeout: 900,
+		Answers: []extAnswer{{Throw: true}, {Stdout: "stop\n"}},
+		Steps:   steps,
+	})
+	if len(r.Execs) != 2 {
+		t.Errorf("execs = %+v", r.Execs)
+	}
+	if r.Execs[0].Args[4] != "repeat" {
+		t.Errorf("first exec rule = %q", r.Execs[0].Args[4])
+	}
+	if r.Execs[1].Args[4] != "repeat" {
+		t.Errorf("second exec rule = %q", r.Execs[1].Args[4])
+	}
+	if r.Aborts != 1 {
+		t.Errorf("aborts = %d", r.Aborts)
 	}
 }

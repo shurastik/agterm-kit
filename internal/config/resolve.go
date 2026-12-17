@@ -31,6 +31,9 @@ type Worker struct {
 	// Unsandboxed is the user's consent to an applier harness with no sandbox;
 	// always false for the reviewer.
 	Unsandboxed bool `json:"unsandboxed,omitempty"`
+	// GenerationTimeout is the applier's watchdog timeout, in seconds; always
+	// 0 for the reviewer, which has no watchdog.
+	GenerationTimeout int64 `json:"generation_timeout,omitempty"`
 }
 
 // Flags are the raw role flags, HARNESS[@PROVIDER][:MODEL]; empty when not given.
@@ -53,6 +56,10 @@ const (
 	SourceFlag    = "flag"
 	SourceDefault = "default"
 )
+
+// DefaultGenerationTimeout is the applier's watchdog timeout: seconds a pi
+// response may stream without a tool call before agk stops it.
+const DefaultGenerationTimeout = 900
 
 // DefaultPermissionMode is a claude applier's permission mode unless configured.
 const DefaultPermissionMode = "auto"
@@ -97,7 +104,7 @@ func ClaudeApplierOnOllama(role string, w Worker) bool {
 
 func defaults(role string) Worker {
 	if role == Applier {
-		return Worker{Harness: Claude, PermissionMode: DefaultPermissionMode}
+		return Worker{Harness: Claude, PermissionMode: DefaultPermissionMode, GenerationTimeout: DefaultGenerationTimeout}
 	}
 	return Worker{Harness: Codex}
 }
@@ -118,6 +125,7 @@ func newState(role string) *state {
 		s.src["worktree"] = SourceDefault
 		s.src["sandbox_domains"] = SourceDefault
 		s.src["unsandboxed"] = SourceDefault
+		s.src["generation_timeout"] = SourceDefault
 	}
 	s.fixPermission()
 	return s
@@ -146,7 +154,7 @@ func (s *state) switchTo(h, provider string) {
 	if h == s.w.Harness && provider == s.w.Provider {
 		return
 	}
-	s.w = Worker{Harness: h, Provider: provider, Worktree: s.w.Worktree, Unsandboxed: s.w.Unsandboxed}
+	s.w = Worker{Harness: h, Provider: provider, Worktree: s.w.Worktree, Unsandboxed: s.w.Unsandboxed, GenerationTimeout: s.w.GenerationTimeout}
 	for _, k := range []string{"model", "effort", "extra_args", "max_context"} {
 		s.src[k] = SourceDefault
 	}
@@ -206,6 +214,12 @@ func (s *state) apply(l *Layer, source string) error {
 			return fmt.Errorf("%s: %s.unsandboxed: only the applier can run unsandboxed", source, s.role)
 		}
 		s.w.Unsandboxed, s.src["unsandboxed"] = *l.Unsandboxed, source
+	}
+	if l.GenerationTimeout != nil {
+		if s.role != Applier {
+			return fmt.Errorf("%s: %s.generation_timeout: only the applier has a generation timeout", source, s.role)
+		}
+		s.w.GenerationTimeout, s.src["generation_timeout"] = *l.GenerationTimeout, source
 	}
 	if l.PermissionMode != nil {
 		if s.role != Applier || s.w.Harness != Claude {

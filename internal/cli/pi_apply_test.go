@@ -64,10 +64,11 @@ func TestApplyStartPiWritesTheRunConfiguration(t *testing.T) {
 	pi := filepath.Join(dir, "pi")
 	wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
 		"baseUrl":"http://gpu-box:11434/v1","api":"openai-completions","apiKey":"ollama",
-		"models":[{"id":"m","reasoning":true}]}}}`)
+		"models":[{"id":"m","reasoning":true,"maxTokens":32768}],
+		"compat":{"maxTokensField":"max_tokens"}}}}`)
 	wantJSON(t, filepath.Join(pi, "settings.json"),
 		`{"defaultProvider":"ollama","defaultModel":"m","compaction":{"enabled":true},"packages":[]}`)
-	if b, err := os.ReadFile(filepath.Join(pi, "agk-status.ts")); err != nil || string(b) != assets.PiStatusExtension("/usr/local/bin/agk", dir) ||
+	if b, err := os.ReadFile(filepath.Join(pi, "agk-status.ts")); err != nil || string(b) != assets.PiStatusExtension("/usr/local/bin/agk", dir, 900) ||
 		!strings.Contains(string(b), `const run = "`+dir+`";`) {
 		t.Errorf("agk-status.ts = %q, %v", b, err)
 	}
@@ -91,7 +92,8 @@ func TestApplyStartPiContextWindowFromMaxContext(t *testing.T) {
 			"compaction":{"enabled":true,"reserveTokens":`+strconv.Itoa(want.reserve)+`,"keepRecentTokens":`+strconv.Itoa(want.tail)+`},"packages":[]}`)
 		wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
 			"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
-			"models":[{"id":"m","reasoning":true,"contextWindow":`+strconv.Itoa(n)+`}]}}}`)
+			"models":[{"id":"m","reasoning":true,"contextWindow":`+strconv.Itoa(n)+`,"maxTokens":`+strconv.Itoa(n/4)+`}],
+			"compat":{"maxTokensField":"max_tokens"}}}}`)
 	}
 }
 
@@ -190,7 +192,7 @@ func TestApplyStartPiCompanion(t *testing.T) {
 	}
 	s := readApplyState(t, dir)
 	want := config.Worker{Harness: "pi", Provider: "ollama", Model: "m", Effort: "medium", MaxContext: 40000,
-		Unsandboxed: true, Endpoint: "http://localhost:11434"}
+		Unsandboxed: true, Endpoint: "http://localhost:11434", GenerationTimeout: 900}
 	if s.Session != "SESS-NEW" || s.TurnHooks || !reflect.DeepEqual(s.Worker, want) {
 		t.Errorf("worker.json = %+v", s)
 	}
@@ -389,5 +391,54 @@ func TestApplyInlinePiAbortWithoutMarkerFails(t *testing.T) {
 	h2.err.Reset()
 	if code := runApply(h2, "send", applyDir(root2), note); code != 1 || !strings.Contains(h2.err.String(), errAborted.Error()) {
 		t.Errorf("send exit %d: %s", code, h2.err)
+	}
+}
+
+func TestPiConfigCapsTheModelTokens(t *testing.T) {
+	// max_context 128000 -> the cap is N/4 = 32000
+	h, root := piHarness(t, true, "max_context = 128000\n")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	pi := filepath.Join(applyDir(root), "pi")
+	wantJSON(t, filepath.Join(pi, "models.json"), `{"providers":{"ollama":{
+		"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
+		"models":[{"id":"m","reasoning":true,"contextWindow":128000,"maxTokens":32000}],
+		"compat":{"maxTokensField":"max_tokens"}}}}`)
+	// max_context 32768 -> 8192
+	h, root = piHarness(t, true, "max_context = 32768\n")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	wantJSON(t, filepath.Join(applyDir(root), "pi", "models.json"), `{"providers":{"ollama":{
+		"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
+		"models":[{"id":"m","reasoning":true,"contextWindow":32768,"maxTokens":8192}],
+		"compat":{"maxTokensField":"max_tokens"}}}}`)
+	// no max_context -> 32768 with the same compat
+	h, root = piHarness(t, true, "")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	wantJSON(t, filepath.Join(applyDir(root), "pi", "models.json"), `{"providers":{"ollama":{
+		"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama",
+		"models":[{"id":"m","reasoning":true,"maxTokens":32768}],
+		"compat":{"maxTokensField":"max_tokens"}}}}`)
+}
+
+func TestPiConfigExtensionCarriesTheGenerationTimeout(t *testing.T) {
+	h, root := piHarness(t, true, "generation_timeout = 600\n")
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	b, err := os.ReadFile(filepath.Join(applyDir(root), "pi", "agk-status.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "const generationTimeout = 600;") {
+		t.Errorf("extension lacks the timeout:\n%s", b)
 	}
 }

@@ -22,6 +22,11 @@ type piModel struct {
 	ID            string `json:"id"`
 	Reasoning     bool   `json:"reasoning"`
 	ContextWindow int64  `json:"contextWindow,omitempty"`
+	MaxTokens     int64  `json:"maxTokens"`
+}
+
+type piCompat struct {
+	MaxTokensField string `json:"maxTokensField"`
 }
 
 type piProvider struct {
@@ -29,6 +34,7 @@ type piProvider struct {
 	API     string    `json:"api"`
 	APIKey  string    `json:"apiKey"`
 	Models  []piModel `json:"models"`
+	Compat  piCompat  `json:"compat"`
 }
 
 type piCompaction struct {
@@ -50,6 +56,8 @@ type piSettings struct {
 // pi's compaction reserve is N/4, so pi compacts at 3N/4 (its own defaults do
 // not scale with a small window), and the kept recent tail is the smaller of
 // N/4 and piMaxKeptTail, so a compaction leaves room before the next trigger.
+// The model's maxTokens is the generation cap (see piGenerationCap) and the
+// provider's compat maps it to the wire field Ollama reads.
 func piConfig(dir, runDir, exe string, w config.Worker) error {
 	endpoint := w.Endpoint
 	if endpoint == "" {
@@ -59,7 +67,8 @@ func piConfig(dir, runDir, exe string, w config.Worker) error {
 		BaseURL: endpoint + "/v1",
 		API:     "openai-completions",
 		APIKey:  "ollama", // Ollama ignores it; pi needs one to offer the model
-		Models:  []piModel{{ID: w.Model, Reasoning: true, ContextWindow: w.MaxContext}},
+		Models:  []piModel{{ID: w.Model, Reasoning: true, ContextWindow: w.MaxContext, MaxTokens: piGenerationCap(w.MaxContext)}},
+		Compat:  piCompat{MaxTokensField: "max_tokens"},
 	}}}
 	quarter := w.MaxContext / 4
 	settings := piSettings{
@@ -80,5 +89,14 @@ func piConfig(dir, runDir, exe string, w config.Worker) error {
 			return err
 		}
 	}
-	return fsx.ReplaceFile(filepath.Join(dir, harness.PiStatusFile), []byte(assets.PiStatusExtension(exe, runDir)), 0o644)
+	return fsx.ReplaceFile(filepath.Join(dir, harness.PiStatusFile), []byte(assets.PiStatusExtension(exe, runDir, w.GenerationTimeout)), 0o644)
+}
+
+// piGenerationCap is the generation cap for the whole session: a quarter of
+// the context window, or 32768 with no max_context, rounded down.
+func piGenerationCap(maxContext int64) int64 {
+	if maxContext <= 0 {
+		return 32768
+	}
+	return maxContext / 4
 }

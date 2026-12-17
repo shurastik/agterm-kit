@@ -34,6 +34,7 @@ type shownRole struct {
 	Worktree       *bool             `json:"worktree"`
 	MaxContext     *int64            `json:"max_context"`
 	Unsandboxed    *bool             `json:"unsandboxed"`
+	GenerationTimeout *int64         `json:"generation_timeout"`
 	Sources        map[string]string `json:"sources"`
 }
 
@@ -257,5 +258,24 @@ func TestConfigViaMain(t *testing.T) {
 	}
 	if !strings.Contains(usage, "agk config") {
 		t.Fatal("usage lacks agk config")
+	}
+}
+
+func TestConfigGenerationTimeout(t *testing.T) {
+	h := newHarness(t, false)
+	got := showConfig(t, h)
+	a, r := got["applier"], got["reviewer"]
+	if a.GenerationTimeout == nil || *a.GenerationTimeout != 900 || a.Sources["generation_timeout"] != "default" {
+		t.Errorf("applier generation_timeout = %+v", a)
+	}
+	if r.GenerationTimeout != nil || r.Sources["generation_timeout"] != "" {
+		t.Errorf("the reviewer has no generation_timeout: %+v", r)
+	}
+	h = newHarness(t, false)
+	user := userConfig(t, h, "[applier]\ngeneration_timeout = 600\n")
+	got = showConfig(t, h)
+	a = got["applier"]
+	if a.GenerationTimeout == nil || *a.GenerationTimeout != 600 || a.Sources["generation_timeout"] != user {
+		t.Errorf("applier generation_timeout = %+v", a)
 	}
 }

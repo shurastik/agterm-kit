@@ -22,7 +22,7 @@ func TestResolveDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Worker{Harness: Claude, PermissionMode: "auto"}
+	want := Worker{Harness: Claude, PermissionMode: "auto", GenerationTimeout: 900}
 	if !reflect.DeepEqual(r.Applier, want) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}
@@ -117,7 +117,7 @@ func TestResolveApplierFlagToCodexDropsPermissionMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(r.Applier, Worker{Harness: Codex, Model: "gpt-5.5"}) {
+	if !reflect.DeepEqual(r.Applier, Worker{Harness: Codex, Model: "gpt-5.5", GenerationTimeout: 900}) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}
 	if _, ok := r.Sources[Applier]["permission_mode"]; ok {
@@ -173,7 +173,7 @@ func TestResolveHarnessSwitchKeepsWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(r.Applier, Worker{Harness: Codex, Worktree: true}) {
+	if !reflect.DeepEqual(r.Applier, Worker{Harness: Codex, Worktree: true, GenerationTimeout: 900}) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}
 	if r.Sources[Applier]["worktree"] != user.Path || r.Sources[Applier]["model"] != "default" {
@@ -255,7 +255,7 @@ func TestResolveProviderFromFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Worker{Harness: Claude, Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits"}
+	want := Worker{Harness: Claude, Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits", GenerationTimeout: 900}
 	if !reflect.DeepEqual(r.Applier, want) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}
@@ -295,7 +295,7 @@ func TestResolveProviderSwitchDropsForeignOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Worker{Harness: Claude, Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits", Worktree: true}
+	want := Worker{Harness: Claude, Provider: "ollama", Model: "inkling-2-mini", PermissionMode: "acceptEdits", Worktree: true, GenerationTimeout: 900}
 	if !reflect.DeepEqual(r.Applier, want) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}
@@ -311,7 +311,7 @@ func TestResolveFlagWithoutProviderLeavesProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Worker{Harness: Claude, Model: "sonnet", PermissionMode: "auto"}
+	want := Worker{Harness: Claude, Model: "sonnet", PermissionMode: "auto", GenerationTimeout: 900}
 	if !reflect.DeepEqual(r.Applier, want) {
 		t.Fatalf("applier = %+v", r.Applier)
 	}

@@ -76,12 +76,17 @@ After the plan passes, the skill SHALL implement the change with `agk apply star
 - **THEN** it sends the finding with `agk apply send`, waits for the applier's next report, and then runs `agk review send` on the same reviewer
 
 ### Requirement: Applier blocked
-When the applier reports `blocked`, the skill SHALL resolve it itself: edit the named artifact (or decide a `finding`), record a decision, have every planning-artifact edit pass a plan review round, and only then send the applier a note to continue.
+When the applier reports `blocked`, the skill SHALL resolve it itself: edit the named artifact (or decide a `finding`), record a decision, have every planning-artifact edit pass a plan review round, and only then send the applier a note to continue. A `blocked` outcome with `reason` `generation-loop` names no artifact: the skill SHALL read the quoted end of the response, decide what the applier was stuck on and resolve it the same way, editing an artifact only when its decision changes one.
 
 #### Scenario: Blocked on tasks
 - **GIVEN** the applier reports `blocked` with artifact `tasks`
 - **WHEN** the skill handles it
 - **THEN** `tasks.md` is edited, a decision is recorded, a plan review round approves the edited plan, and after that `agk apply send` delivers the note
+
+#### Scenario: Stopped in a generation loop
+- **GIVEN** `agk apply wait` prints `blocked` with `reason` `generation-loop` and a `problem` quoting reasoning about whether to change a lint configuration outside the change
+- **WHEN** the skill handles it
+- **THEN** it records a decision on that question, the decision passes a plan review round, and `agk apply send` delivers a note naming it
 
 ### Requirement: Verify gate
 After the code review approves, the skill SHALL run `openspec-verify-change`. CRITICAL issues SHALL go to the applier, then through a code review round and verify again. A WARNING SHALL be fixed the same way or set aside with a recorded decision. The run SHALL finish only when the last code review round approved and the verify after it reported 0 CRITICAL, both on the current files.

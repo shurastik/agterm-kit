@@ -11,7 +11,12 @@
 // times, and a response cut off by the output cap (`stopReason` `length`);
 // each rule reports itself to `agk apply hook generation` with the last
 // 2000 characters of the response and aborts pi only when agk answers `stop`.
-// Every failure is swallowed. It imports nothing at runtime.
+// It drops every assistant message whose `stopReason` is `aborted` from the
+// messages pi sends to the model, so an aborted response never goes out as if
+// it had happened. It registers the `/agk-fresh` command, which starts a new
+// session of the pi applier for the run and sends it the kickoff line of the
+// fresh round, and it reports the new session's id to `agk apply hook session`
+// on `session_start`. Every failure is swallowed. It imports nothing at runtime.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -29,6 +34,23 @@ function isKickoff(text: string): boolean {
   const line = text.trim();
   if (!line.startsWith(kickoffPrefix) || !line.endsWith(kickoffSuffix)) return false;
   return /^[1-9]\d*$/.test(line.slice(kickoffPrefix.length, line.length - kickoffSuffix.length));
+}
+
+// A fresh prompt is, trimmed, exactly: <run>/rounds/<k>/prompt.md of this run,
+// with a positive round number without leading zeros.
+const freshPrefix = run + "/rounds/";
+const freshSuffix = "/prompt.md";
+
+function isFreshPrompt(text: string): boolean {
+  const line = text.trim();
+  if (!line.startsWith(freshPrefix) || !line.endsWith(freshSuffix)) return false;
+  return /^[1-9]\d*$/.test(line.slice(freshPrefix.length, line.length - freshSuffix.length));
+}
+
+// Aborted responses are dropped from the messages pi sends to the model:
+// a response aborted by a loop would otherwise go out as if it had happened.
+function dropAborted(messages: Array<{ role: string; stopReason?: string }>): Array<{ role: string; stopReason?: string }> {
+  return messages.filter((m) => !(m.role === "assistant" && m.stopReason === "aborted"));
 }
 
 interface GenerationResponse {
@@ -100,6 +122,34 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  pi.on("context", (event) => {
+    // An unchanged list keeps Ollama's cached prefix, so it is returned only
+    // when something was dropped.
+    const kept = dropAborted(event.messages as Array<{ role: string; stopReason?: string }>);
+    if (kept.length === event.messages.length) return;
+    return { messages: kept };
+  });
+  pi.on("session_start", (event, ctx) => {
+    if (event.reason !== "new") return;
+    const id = ctx.sessionManager.getSessionId();
+    if (!id) return;
+    try {
+      pi.exec(agk, ["apply", "hook", "session", run, id], { timeout: 5_000 }).catch(() => {});
+    } catch {
+      // The record is advisory and must never stop pi's work.
+    }
+  });
+  pi.registerCommand("agk-fresh", {
+    description: "Start a fresh session for the run",
+    handler: async (args, ctx) => {
+      const prompt = args.trim();
+      if (!isFreshPrompt(prompt)) return;
+      await ctx.newSession({
+        parentSession: ctx.sessionManager.getSessionFile(),
+        withSession: (c) => c.sendUserMessage("Read " + prompt + " and follow it."),
+      });
+    },
+  });
   pi.on("agent_start", () => report("active"));
   pi.on("agent_settled", () => report("completed"));
   pi.on("input", (event) => {

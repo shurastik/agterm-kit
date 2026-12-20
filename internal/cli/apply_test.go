@@ -56,6 +56,9 @@ func TestApplyStartClaude(t *testing.T) {
 	if s.Change != "add-auth" || s.Session != "SESS-NEW" || !reflect.DeepEqual(s.Worker, config.Worker{Harness: "claude", PermissionMode: "auto", GenerationTimeout: 900}) {
 		t.Fatalf("worker.json = %+v", s)
 	}
+	if s.FreshSessions {
+		t.Errorf("a claude run has no fresh sessions: %+v", s)
+	}
 	if k, _ := rundir.Round(dir); k != 1 {
 		t.Fatalf("round = %d", k)
 	}
@@ -337,6 +340,25 @@ func startedApply(t *testing.T, h *tenv, k int) string {
 	return dir
 }
 
+// startedPiApply makes an agterm pi apply run with companion C-1 at round k.
+func startedPiApply(t *testing.T, h *tenv, k int) string {
+	t.Helper()
+	h.drivers["pi"] = &fakeDriver{name: "pi"}
+	root := repoWith(t, h, piToml)
+	h.ctl.WaitStatus = "active"
+	if code := runApply(h, "start", "add-auth"); code != 0 {
+		t.Fatalf("start: exit %d: %s", code, h.err)
+	}
+	dir := applyDir(root)
+	os.WriteFile(filepath.Join(dir, CompanionFile), []byte("C-1\n"), 0o644)
+	for i := 2; i <= k; i++ {
+		rundir.MakeRound(dir, i)
+		rundir.SetRound(dir, i)
+	}
+	*h = *newHarnessLike(t, h)
+	return dir
+}
+
 // newHarnessLike is a fresh harness (clean calls and output) sharing h's repo.
 func newHarnessLike(t *testing.T, h *tenv) *tenv {
 	n := newHarness(t, h.env.Getenv("AGTERM_ENABLED") != "")
@@ -364,11 +386,11 @@ func TestApplyWait(t *testing.T) {
 		"compaction loop": {func(h *tenv, dir string) {
 			h.ctl.WaitStatus = "completed"
 			writeLoopMarker(t, dir, 1)
-		}, nil, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`, true},
+		}, nil, `{"status":"blocked","round":1,"reason":"compaction-loop","problem":"stopped in a compaction loop (turns)","fresh":true}`, true},
 		"compaction loop, timeout": {func(h *tenv, dir string) {
 			h.ctl.WaitErr = agterm.ErrTimeout
 			writeLoopMarker(t, dir, 1)
-		}, []string{"--timeout", "60"}, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`, true},
+		}, []string{"--timeout", "60"}, `{"status":"blocked","round":1,"reason":"compaction-loop","problem":"stopped in a compaction loop (turns)","fresh":true}`, true},
 		"compaction loop, report wins": {func(h *tenv, dir string) {
 			writeLoopMarker(t, dir, 1)
 			writeReport(t, dir, 1, doneReport)
@@ -378,6 +400,10 @@ func TestApplyWait(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, true)
 			dir := startedApply(t, h, 1)
+			if strings.HasPrefix(name, "compaction loop") {
+				// A pi run: the ladder applies to runs whose worker.json says fresh_sessions.
+				dir = startedPiApply(t, h, 1)
+			}
 			setTurnHooks(t, dir, false) // the status alone decides: see apply_wait_hooked_test.go for hooked runs
 			c.prep(h, dir)
 			if code := runApply(h, append([]string{"wait", dir}, c.args...)...); code != 0 {

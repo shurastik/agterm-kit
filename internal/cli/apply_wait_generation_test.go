@@ -65,7 +65,7 @@ func TestApplyWaitGenerationLoop(t *testing.T) {
 	})
 	t.Run("second loop in a row", func(t *testing.T) {
 		h := newHarness(t, true)
-		dir := startedApply(t, h, 2)
+		dir := startedPiApply(t, h, 2)
 		setTurnHooks(t, dir, false)
 		writeGenerationMarker(t, dir, 1, "timeout", "tail one")
 		writeGenerationMarker(t, dir, 2, "repeat", "the tail")
@@ -73,7 +73,41 @@ func TestApplyWaitGenerationLoop(t *testing.T) {
 		if code := runApply(h, "wait", dir); code != 0 {
 			t.Fatalf("exit %d: %s", code, h.err)
 		}
+		want := `{"status":"blocked","round":2,"reason":"generation-loop","problem":"stopped in a generation loop (repeat); end of the response:the tail","fresh":true}`
+		if got := strings.TrimSpace(h.out.String()); got != want {
+			t.Errorf("stdout = %q", got)
+		}
+	})
+	t.Run("fresh round in the streak", func(t *testing.T) {
+		h := newHarness(t, true)
+		dir := startedPiApply(t, h, 2)
+		setTurnHooks(t, dir, false)
+		writeGenerationMarker(t, dir, 1, "timeout", "tail one")
+		writeGenerationMarker(t, dir, 2, "repeat", "the tail")
+		if err := os.WriteFile(filepath.Join(rundir.RoundDir(dir, 2), "fresh"), []byte(""), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.ctl.WaitStatus = "completed"
+		if code := runApply(h, "wait", dir); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.err)
+		}
 		if got := strings.TrimSpace(h.out.String()); got != `{"status":"needs-human","round":2,"reason":"generation-loop"}` {
+			t.Errorf("stdout = %q", got)
+		}
+	})
+	t.Run("fresh round with a compaction loop", func(t *testing.T) {
+		h := newHarness(t, true)
+		dir := startedPiApply(t, h, 1)
+		setTurnHooks(t, dir, false)
+		writeLoopMarker(t, dir, 1)
+		if err := os.WriteFile(filepath.Join(rundir.RoundDir(dir, 1), "fresh"), []byte(""), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.ctl.WaitStatus = "completed"
+		if code := runApply(h, "wait", dir); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.err)
+		}
+		if got := strings.TrimSpace(h.out.String()); got != `{"status":"needs-human","round":1,"reason":"compaction-loop"}` {
 			t.Errorf("stdout = %q", got)
 		}
 	})

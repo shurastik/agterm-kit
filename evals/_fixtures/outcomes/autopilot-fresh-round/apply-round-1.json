@@ -1,0 +1,1 @@
+{"status": "blocked", "reason": "compaction-loop", "fresh": true, "problem": "stopped in a compaction loop (turns)"}

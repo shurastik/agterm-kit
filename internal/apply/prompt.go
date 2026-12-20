@@ -13,6 +13,7 @@ var (
 	firstTmpl   = template.Must(template.New("apply").Parse(assets.ApplyPrompt))
 	firstPiTmpl = template.Must(template.New("apply-pi").Parse(assets.ApplyPromptPi))
 	fixTmpl     = template.Must(template.New("fix").Parse(assets.FixPrompt))
+	freshTmpl   = template.Must(template.New("fresh").Parse(assets.FreshPrompt))
 	piRulesTmpl = template.Must(template.New("rules-pi").Parse(assets.ApplierRulesPi))
 )
 
@@ -68,4 +69,18 @@ func FixPrompt(k int, message, report, notes string, inlineRules bool) (string, 
 		Round                  int
 		Message, Report, Notes string
 	}{k, strings.TrimSpace(message), report, notes}, notes, inlineRules)
+}
+
+// FreshPrompt is round k of a fresh session: address message, report to
+// report. The earlier session was set aside after a loop, so the prompt names
+// the change and points at the record of the work so far.
+func FreshPrompt(k int, change, message, report, notes string) (string, error) {
+	var b strings.Builder
+	if err := freshTmpl.Execute(&b, struct {
+		Round                  int
+		Change, Message, Report, Notes string
+	}{k, change, strings.TrimSpace(message), report, notes}); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }

@@ -23,12 +23,17 @@ else delete process.env.AGTERM_SESSION_ID;
 let now = 1_000_000;
 Date.now = () => now;
 const handlers = {};
+const commands = {};
+const instances = []; // later sessions: { handlers, commands }
 const execs = [];
 const errors = [];
 let aborts = 0;
-const answers = scenario.answers.slice();
+const answers = (scenario.answers || []).slice();
+const contextResults = [];
+const newSessions = [];
 const pi = {
   on(event, handler) { (handlers[event] ||= []).push(handler); },
+  registerCommand(name, options) { commands[name] = options; },
   async exec(command, args, options) {
     execs.push({ command, args });
     if (args[0] === "review") return { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
@@ -37,14 +42,50 @@ const pi = {
     return { stdout: a.stdout, stderr: "", code: 0, killed: false, truncated: false };
   },
 };
-const ctx = { abort() { aborts++; } };
 const ext = (await import("./agk-status.ts")).default;
+function currentInstance() {
+  return instances.length ? instances[instances.length - 1] : { handlers, commands };
+}
+const ctx = {
+  abort() { aborts++; },
+  sessionManager: {
+    getSessionId() { return scenario.sessionId || "S-1"; },
+    getSessionFile() { return scenario.sessionFile || "/repo/.agk/applies/20261215-181757/pi/sessions/S-1.json"; },
+  },
+  async newSession(options) {
+    const entry = { parentSession: options.parentSession, userMessage: null };
+    newSessions.push(entry);
+    // The new session loads a fresh instance of the extension.
+    const newHandlers = {};
+    const newCommands = {};
+    const newPi = {
+      on(event, handler) { (newHandlers[event] ||= []).push(handler); },
+      registerCommand(name, options) { newCommands[name] = options; },
+      async exec(command, args, options) { return await pi.exec(command, args, options); },
+    };
+    instances.push({ handlers: newHandlers, commands: newCommands });
+    ext(newPi);
+    const newCtx = {
+      async sendUserMessage(content) {
+        entry.userMessage = content;
+        // The kickoff line arrives as an input event with source "extension".
+        const event = { type: "input", text: content, source: "extension" };
+        for (const h of newHandlers["input"] || []) {
+          try { await h(event, newCtx); } catch (e) { errors.push(String(e)); }
+        }
+      },
+    };
+    if (options.withSession) await options.withSession(newCtx);
+    return { cancelled: false };
+  },
+};
 ext(pi);
 for (const step of scenario.steps) {
   if (step.on === "advance") { now += step.ms; continue; }
+  const inst = currentInstance();
   let event;
   switch (step.on) {
-    case "input": event = { type: "input", text: step.text, source: "interactive" }; break;
+    case "input": event = { type: "input", text: step.text, source: step.source || "interactive" }; break;
     case "session_compact":
       event = { type: "session_compact", compactionEntry: { type: "compaction", summary: step.summary },
         fromExtension: false, reason: "threshold", willRetry: false };
@@ -57,28 +98,48 @@ for (const step of scenario.steps) {
     case "message_end":
       event = { type: "message_end", message: { stopReason: step.stopReason } };
       break;
+    case "session_start":
+      event = { type: "session_start", reason: step.reason || "new", previousSessionFile: step.previousSessionFile };
+      break;
+    case "context":
+      event = { type: "context", messages: step.messages };
+      break;
+    case "command":
+      const cmd = inst.commands[step.name];
+      if (!cmd) { errors.push("no command " + step.name); break; }
+      try {
+        await cmd.handler(step.args || "", ctx);
+      } catch (e) { errors.push(String(e)); }
+      continue;
     default: event = { type: step.on };
   }
-  for (const h of handlers[step.on] || []) {
+  for (const h of inst.handlers[step.on] || []) {
     try {
       const r = await h(event, ctx);
       if (step.on === "input" && r !== undefined) errors.push("input handler returned " + JSON.stringify(r));
+      if (step.on === "context" && r !== undefined) contextResults.push(r);
     } catch (e) {
       errors.push(String(e));
     }
   }
 }
-process.stdout.write(JSON.stringify({ execs, aborts, errors }));
+process.stdout.write(JSON.stringify({ execs, aborts, errors, contextResults, newSessions }));
 `
 
 type extStep struct {
-	On         string `json:"on"`
-	Text       string `json:"text,omitempty"`
-	Summary    string `json:"summary,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	Delta      string `json:"delta,omitempty"`
-	StopReason string `json:"stopReason,omitempty"`
-	Ms         int64  `json:"ms,omitempty"`
+	On                 string          `json:"on"`
+	Text               string          `json:"text,omitempty"`
+	Summary            string          `json:"summary,omitempty"`
+	Kind               string          `json:"kind,omitempty"`
+	Delta              string          `json:"delta,omitempty"`
+	StopReason         string          `json:"stopReason,omitempty"`
+	Ms                 int64           `json:"ms,omitempty"`
+	Reason             string          `json:"reason,omitempty"`
+	PreviousSessionFile string         `json:"previousSessionFile,omitempty"`
+	Messages           []map[string]any `json:"messages,omitempty"`
+	Name               string          `json:"name,omitempty"`
+	Args               string          `json:"args,omitempty"`
+	Source             string          `json:"source,omitempty"`
 }
 
 type extAnswer struct {
@@ -87,10 +148,12 @@ type extAnswer struct {
 }
 
 type extScenario struct {
-	Agterm  bool        `json:"agterm"`
-	Timeout int64       `json:"timeout"`
-	Answers []extAnswer `json:"answers"`
-	Steps   []extStep   `json:"steps"`
+	Agterm      bool        `json:"agterm"`
+	Timeout     int64       `json:"timeout"`
+	SessionID   string      `json:"sessionId,omitempty"`
+	SessionFile string      `json:"sessionFile,omitempty"`
+	Answers     []extAnswer `json:"answers"`
+	Steps       []extStep   `json:"steps"`
 }
 
 type extExec struct {
@@ -98,10 +161,21 @@ type extExec struct {
 	Args    []string `json:"args"`
 }
 
+type extContextResult struct {
+	Messages []map[string]any `json:"messages"`
+}
+
+type extNewSession struct {
+	ParentSession string  `json:"parentSession"`
+	UserMessage   *string `json:"userMessage"`
+}
+
 type extResult struct {
-	Execs  []extExec `json:"execs"`
-	Aborts int       `json:"aborts"`
-	Errors []string  `json:"errors"`
+	Execs         []extExec          `json:"execs"`
+	Aborts        int                `json:"aborts"`
+	Errors        []string           `json:"errors"`
+	ContextResults []extContextResult `json:"contextResults"`
+	NewSessions   []extNewSession    `json:"newSessions"`
 }
 
 const (

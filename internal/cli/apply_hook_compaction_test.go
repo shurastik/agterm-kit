@@ -19,7 +19,7 @@ func piHookRun(t *testing.T, round int, maxContext int64) string {
 	t.Helper()
 	dir := hookRunDir(t, round)
 	w := config.Worker{Harness: "pi", Provider: config.Ollama, Model: "m", MaxContext: maxContext}
-	if err := rundir.WriteJSON(dir, workerFile, applyState{Worker: w, Change: "c"}); err != nil {
+	if err := rundir.WriteJSON(dir, workerFile, applyState{Worker: w, Change: "c", FreshSessions: true}); err != nil {
 		t.Fatal(err)
 	}
 	return dir

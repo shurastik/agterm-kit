@@ -61,6 +61,12 @@ var ApplyPrompt string
 //go:embed fix-prompt.md
 var FixPrompt string
 
+// FreshPrompt is the text/template of a later applier round that starts in a
+// new session: the earlier session was set aside after a loop.
+//
+//go:embed fresh-prompt-pi.md
+var FreshPrompt string
+
 // ClaudeApplierSettings is the claude applier's settings layer: deny rules
 // for committing, pushing and rewriting history.
 //

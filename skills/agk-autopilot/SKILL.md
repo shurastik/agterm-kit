@@ -199,15 +199,17 @@ On the applier's report:
 
 ### Applier blocked
 
-A `blocked` with `reason` `generation-loop` names no artifact: the applier looped in its own
-generation (too long, a repeated paragraph or a `length` stop) and agk stopped its turn. Read the
-quoted end of the response in `problem` and decide what the applier was stuck on; resolve it the
-same way, editing an artifact only when the decision changes one. The report names `problem` and
-`artifact`. Read the competing readings it names, decide, and:
+A `blocked` with `reason` `generation-loop` or `compaction-loop` names no artifact: the applier
+looped in its own generation (too long, a repeated paragraph or a `length` stop) or pi kept
+compacting instead of working, and agk stopped its turn. Read the quoted end of the response in
+`problem` and decide what the applier was stuck on; resolve it the same way, editing an artifact
+only when the decision changes one. The report names `problem` and `artifact`. Read the competing
+readings it names, decide, and:
 
 1. For `artifact` `proposal`, `specs`, `design` or `tasks`: edit that artifact. For `finding`: decide
    the finding as in step 4 (act on it, or set it aside); no artifact needs to change unless you
-   change one. For a `generation-loop` block: edit an artifact only when the decision changes one.
+   change one. For a `generation-loop` or `compaction-loop` block: edit an artifact only when the
+   decision changes one.
 2. Append a decision (`[scope]` or `[impl]`) to `decisions.md`.
 3. Every edit of a planning artifact, `decisions.md` included, passes a plan review round before the
    applier gets the note:
@@ -216,8 +218,11 @@ same way, editing an artifact only when the decision changes one. The report nam
    - Worktree: the first planning edit starts `agk review start --change <change> --autopilot`
      from the worktree (manifest first), the later ones `agk review send` on that reviewer. Its first round
      reviews the whole plan again, which is fine. It has its own round limit of 5.
-4. After the plan round approves the current files, deliver the decision with `agk apply send <dir>
-   <file>`: a note naming the decision (`D4`) and what to do, then wait again.
+4. After the plan round approves the current files, deliver the decision: `agk apply send --fresh <dir>
+   <file>` when the report has `fresh` `true` (a pi applier), otherwise `agk apply send <dir> <file>`.
+   The note names the decision (`D4`) and what to do, then wait again. A `needs-human` after a
+   fresh loop means the fresh session did not help either: it is handled like any `needs-human`
+   (see **Overrides**) — tell the user and wait again.
 
 ## 4. Code review loop
 

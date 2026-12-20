@@ -188,9 +188,10 @@ agk review wait <run dir>                # {"status":"completed|blocked|needs-hu
 `"started": false` means the worker did not report within a minute, usually a folder-trust or login
 prompt in its companion: answer it there, then wait. `needs-human` means the worker needs you in its
 companion: a question, a permission prompt (`reason` `permission`), a turn that ended without its
-report or findings file (`no-report` / `no-output`), a pi applier stopped in a compaction loop
-(`compaction-loop`, see the pi applier below) or whose round before also ended on a generation loop
-without a report (`generation-loop`, see the pi applier below). Wait again once it is done: `agk apply wait`
+report or findings file (`no-report` / `no-output`), an invalid report (`invalid-report`), an API
+error (`api-error`) or a pi applier that looped in a round that already holds a fresh marker
+(`compaction-loop` or `generation-loop`, see the pi applier below): the fresh session did not help
+either. Wait again once it is done: `agk apply wait`
 records the `needs-human` it printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
 situation blocks until something changes (the prompt is answered, the applier starts a new turn, the
 report is written, the companion is closed) or the timeout passes, then decides as usual; a new
@@ -232,6 +233,8 @@ agk apply wait <apply run dir>
 agk review send <review run dir> --note fixed.md   # {"companion":...,"dir":...,"round":2,"started":true}
 agk review wait <review run dir>
 ```
+
+`agk apply send --fresh <apply run dir> (<file> | --stdin) [--timeout SECONDS]` sends the next round of a pi applier in a new session of it: the companion and the run stay, the earlier session is set aside, and the round runs in a new session of the pi process. The work so far is recorded in the tasks file's checkboxes, in the notes file and as uncommitted changes in the working tree. It refuses, before recording anything, a run whose applier is not pi and a run started by an older agk (whose `worker.json` has no `fresh_sessions`). Otherwise it writes `rounds/<k+1>/prompt.md` from the built-in fresh template and a `rounds/<k+1>/fresh` marker, then types `/agk-fresh <run dir>/rounds/<k+1>/prompt.md` into the companion (outside agterm it runs the round headless, in a new session). It is for the `blocked` loop outcomes of the pi applier (see the pi applier below): the applier looped and the streak of looping rounds holds no fresh round yet. A `needs-human` with `reason` `compaction-loop` or `generation-loop` after a fresh round means the fresh session did not help either; do not send `--fresh` again.
 
 Inside agterm, `send` reports `started` as `start` does. `"started": false` means the line was typed
 but the worker never reported the round as started (the round stays recorded and the exit code stays
@@ -739,9 +742,12 @@ switch, which drops a `max_context` set for them (see [Configuration](#configura
   response, the last 2000 characters) and stops pi's turn when the hook says `stop`; a hook that
   cannot run still ends the response through the output cap. `agk apply wait` then prints
   `blocked` with `reason` `generation-loop` (a report the applier wrote still wins), naming no
-  artifact: `problem` quotes the end of the response, so the reason is visible in the report. A
-  `needs-human` with `reason` `generation-loop` means the applier's round before also ended on a
-  generation loop without a report, so the note did not help. The companion stays open.
+  artifact: `problem` quotes the end of the response, so the reason is visible in the report.
+  The outcome carries `fresh: true` when the streak of looping rounds holds no fresh round yet
+  (a second generation loop in a row): send the note with `agk apply send --fresh` and the round
+  runs in a new session of the pi applier. A `needs-human` with `reason` `generation-loop` means a
+  round of the streak already held a fresh marker, so the fresh session did not help either. The
+  companion stays open.
 - **Compaction loop.** agk's pi extension reports every compaction to agk (a hidden
   `agk apply hook compaction`), which records it in `rounds/<k>/compactions.jsonl` of the round pi
   is working on, with a fingerprint of the working tree (`HEAD` plus every tracked and untracked
@@ -750,18 +756,35 @@ switch, which drops a `max_context` set for them (see [Configuration](#configura
   characters, or 3 compactions in a row carry the same fingerprint (`no-progress`: pi read for two
   full windows and changed no file; writing only its notes does not count), agk writes
   `rounds/<k>/compaction-loop` and the extension stops pi's turn: `agk apply wait` prints
-  `needs-human` with `reason` `compaction-loop` (a report the applier wrote still wins), and outside
-  agterm `agk apply start` / `send` end as after any round. The companion stays open: look at the session, then close it and
-  restart the change in smaller rounds, or raise `max_context`. The next round starts without loop
-  history.
+  `blocked` with `reason` `compaction-loop` and `fresh: true` (a report the applier wrote still
+  wins): send the note with `agk apply send --fresh` and the round runs in a new session of the pi
+  applier. A `needs-human` with `reason` `compaction-loop` means a round of the streak already
+  held a fresh marker, so the fresh session did not help either: look at the session, then close
+  it and restart the change in smaller rounds, or raise `max_context`. Outside agterm `agk apply
+  start` / `send` end as after any round. The companion stays open. The next round starts without
+  loop history.
+- **Aborted responses.** The extension drops every assistant message whose `stopReason` is
+  `aborted` from the messages pi sends to the model on each request, through pi's `context` hook,
+  keeping every other message in order and never changing the session file. A request without an
+  aborted assistant message goes out unchanged.
+- **Fresh session.** A `blocked` loop outcome with `fresh: true` sends its note with
+  `agk apply send --fresh`: the extension command `/agk-fresh <run dir>/rounds/<k>/prompt.md`
+  starts a new pi session (the current session file is the parent), sends the new session the
+  kickoff line `Read <run dir>/rounds/<k>/prompt.md and follow it.` as a user message and takes
+  that line as its last kickoff line, so the compaction and generation hooks of the new session
+  report to round k. Any other argument starts no session and sends nothing. A `session_start`
+  with reason `new` runs a hidden `agk apply hook session <run dir> <id>`, which records the new
+  session id in `worker.json`.
 - **`extra_args` that reroute it are refused**: `--model`, `--provider`, `--api-key`, `--models`,
   `--agent-dir`, `--session`, `--session-id`, `--session-dir`, `--continue`, `-c`, `--resume`, `-r`,
   `--fork`, `--no-session`, `--extension`, `-e`, `--approve`, `-a`, `--skill`, `--prompt-template`,
   `--system-prompt`, `--append-system-prompt`, `--no-context-files`, `-nc`, `--mode`, `--print`,
   `-p` and the bare `--`. Others, such as `--tools`, pass through.
 - **Rounds.** Inside agterm it runs interactively in a companion `<change> · pi-apply r<k>`, and
-  `agk apply send` types into the same session. It is never reported as waiting for a permission.
-  Outside agterm each round runs in the foreground in the same session.
+  `agk apply send` types into the same session. `agk apply send --fresh` types the `/agk-fresh`
+  command, and the round runs in a new session of the same companion. It is never reported as
+  waiting for a permission. Outside agterm each round runs in the foreground in the same session,
+  and a `--fresh` round in a new one.
 - **No pi reviewer**: agk cannot make pi read-only, so `[reviewer] harness = "pi"` and
   `--reviewer pi…` are errors.
 

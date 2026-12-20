@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -52,6 +53,9 @@ type applyState struct {
 	// never from the harness: a pi run of an older agk has none, and its
 	// rules never mentioned the file.
 	Notes string `json:"notes,omitempty"`
+	// FreshSessions marks a pi run whose waits decide by the loop ladder
+	// (see apply.History): the run may start a round in a new session.
+	FreshSessions bool `json:"fresh_sessions,omitempty"`
 }
 
 var changeName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -76,7 +80,7 @@ type applyStart struct {
 const applyUsage = `Usage:
   agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--no-pull] [--autopilot]
   agk apply wait <run-dir> [--timeout SECONDS]   SECONDS defaults to 3600
-  agk apply send <run-dir> (<file> | --stdin) [--timeout SECONDS]   SECONDS defaults to 600
+  agk apply send <run-dir> (<file> | --stdin) [--fresh] [--timeout SECONDS]   SECONDS defaults to 600
   agk apply close <run-dir>
 `
 
@@ -252,6 +256,7 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	case config.Pi:
 		st.Session = e.NewSessionID()
 		st.Notes = notesPath(dir)
+		st.FreshSessions = true
 	}
 	report := filepath.Join(rundir.RoundDir(dir, 1), apply.ReportFile)
 	prompt, err := apply.FirstPrompt(change, report, st.Notes, inlineRules(w))
@@ -266,7 +271,7 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 	}
 	first := kickoff(filepath.Join(rundir.RoundDir(dir, 1), "prompt.md"))
 	if parent == "" {
-		code := e.headlessRound(ctx, driver, dir, root, 1, st, files, first)
+		code := e.headlessRound(ctx, driver, dir, root, 1, st, files, first, false)
 		if c := e.printJSON(applyStart{workerStart{Dir: dir, Started: true}, wt, pulled}); c != ExitOK {
 			return c
 		}
@@ -295,15 +300,27 @@ func (e *Env) ApplyStart(ctx context.Context, args []string) int {
 // turn of a round that holds the compaction loop marker is a finished round:
 // the pi applier's extension aborted it, and the round's outcome is decided
 // from the marker.
-func (e *Env) headlessRound(ctx context.Context, d harness.Driver, dir, root string, k int, st applyState, files harness.ApplierFiles, line string) int {
+func (e *Env) headlessRound(ctx context.Context, d harness.Driver, dir, root string, k int, st applyState, files harness.ApplierFiles, line string, fresh bool) int {
+	if fresh {
+		// A fresh round starts a new session of the run: the old session is
+		// not resumed and the new id is recorded as the run's session.
+		st.Session = e.NewSessionID()
+	}
 	turn := harness.Turn{Worker: st.Worker, Root: root, Dir: rundir.RoundDir(dir, k), Log: applierLog,
-		Prompt: line, Session: st.Session, Resume: k > 1 && st.Session != ""}
+		Prompt: line, Session: st.Session, Resume: !fresh && k > 1 && st.Session != ""}
 	session, err := d.Headless(ctx, turn, files, e.Stderr)
 	if session != st.Session { // "" when a first round never got a session
-		if session == "" && k > 1 {
+		if session == "" && k > 1 && !fresh {
 			session = st.Session // a failed resume keeps the session
 		}
+		if session == "" && fresh {
+			session = st.Session // the fresh id we asked pi for
+		}
 		st.Session = session
+		if werr := rundir.WriteJSON(dir, workerFile, st); werr != nil {
+			fmt.Fprintf(e.Stderr, "agk: warning: record applier session: %v\n", werr)
+		}
+	} else if fresh {
 		if werr := rundir.WriteJSON(dir, workerFile, st); werr != nil {
 			fmt.Fprintf(e.Stderr, "agk: warning: record applier session: %v\n", werr)
 		}
@@ -371,12 +388,18 @@ func generationMarker(dir string, k int) *apply.GenerationLoop {
 	return &m
 }
 
-// endedOnGenerationLoop reports whether round k holds a generation loop marker
-// and no valid report: the note sent after it would not have helped.
-func endedOnGenerationLoop(dir string, k int) bool {
-	if generationMarker(dir, k) == nil {
-		return false
-	}
+// freshMarkerFile is the round's fresh marker: a follow-up round that started
+// in a new session of the run.
+const freshMarkerFile = "fresh"
+
+// freshMarker reports whether round k holds the fresh marker.
+func freshMarker(dir string, k int) bool {
+	_, err := os.Stat(filepath.Join(rundir.RoundDir(dir, k), freshMarkerFile))
+	return err == nil
+}
+
+// noValidReport reports whether round k holds no valid report.
+func noValidReport(dir string, k int) bool {
 	report, err := readReport(dir, k)
 	if err != nil {
 		return true // an unreadable report is no valid report
@@ -386,6 +409,51 @@ func endedOnGenerationLoop(dir string, k int) bool {
 	}
 	_, err = apply.ParseReport(report)
 	return err != nil
+}
+
+// looping reports whether round k holds a compaction or a generation loop
+// marker and no valid report.
+func looping(dir string, k int) bool {
+	if !hasLoopMarker(dir, k) && generationMarker(dir, k) == nil {
+		return false
+	}
+	return noValidReport(dir, k)
+}
+
+// compactionRule reads round k's compaction loop marker rule, "" when there is
+// none or it does not parse.
+func compactionRule(dir string, k int) string {
+	b, err := os.ReadFile(filepath.Join(rundir.RoundDir(dir, k), apply.CompactionLoopFile))
+	if err != nil {
+		return ""
+	}
+	var m struct {
+		Rule string `json:"rule"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return ""
+	}
+	return m.Rule
+}
+
+// loopHistory builds the history of the ladder from rounds ending at k: the
+// streak of looping rounds (rounds holding a loop marker and no valid report),
+// whether any of them is fresh, whether the round before k ended on a generation
+// loop (for runs without fresh_sessions) and whether the run supports fresh
+// sessions.
+func loopHistory(dir string, k int, freshSessions bool) apply.History {
+	h := apply.History{FreshSessions: freshSessions, CompactionRule: compactionRule(dir, k)}
+	for j := k; j >= 1; j-- {
+		if !looping(dir, j) {
+			break
+		}
+		h.Streak++
+		if freshMarker(dir, j) {
+			h.Fresh = true
+		}
+	}
+	h.PrevGeneration = k > 1 && generationMarker(dir, k-1) != nil && noValidReport(dir, k-1)
+	return h
 }
 
 // readReport returns round k's report bytes, or nil when there is none yet.
@@ -432,7 +500,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	}
 	if report != nil || companion == "" {
 		// Inline runs finished before start/send returned.
-		o := apply.Decide(run.round, report, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1))
+		o := apply.Decide(run.round, report, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), loopHistory(run.dir, run.round, run.state.FreshSessions))
 		seen := "completed" // inline run: nothing is live
 		if companion != "" && o.Status == "needs-human" {
 			// An invalid report: record the companion's real status, so that a
@@ -440,7 +508,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 			seen, _ = e.currentStatus(ctx, companion)
 			// The report may have been rewritten meanwhile: decide on what is there now.
 			if fresh, rerr := readReport(run.dir, run.round); rerr == nil && fresh != nil {
-				o = apply.Decide(run.round, fresh, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1))
+				o = apply.Decide(run.round, fresh, "completed", nil, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), loopHistory(run.dir, run.round, run.state.FreshSessions))
 			}
 		}
 		return e.emitApply(run, o, seen)
@@ -475,7 +543,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if report, err = readReport(run.dir, run.round); err != nil {
 		return e.errorf("%v", err)
 	}
-	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), endedOnGenerationLoop(run.dir, run.round-1)), status)
+	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), loopHistory(run.dir, run.round, run.state.FreshSessions)), status)
 }
 
 // sendRound is the stdout of `apply send`. Started is set only inside agterm,
@@ -487,18 +555,19 @@ type sendRound struct {
 	Started *bool `json:"started,omitempty"`
 }
 
-// ApplySend implements `agk apply send <run-dir> (<file> | --stdin) [--timeout SECONDS]`.
+// ApplySend implements `agk apply send <run-dir> (<file> | --stdin) [--fresh] [--timeout SECONDS]`.
 func (e *Env) ApplySend(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agk apply send", flag.ContinueOnError)
 	fs.SetOutput(e.Stderr)
 	stdin := fs.Bool("stdin", false, "read the message from stdin")
+	fresh := fs.Bool("fresh", false, "start the round in a new session of the pi applier")
 	timeout := fs.Int("timeout", defaultApplySend, "seconds to wait for the applier's turn to end")
 	pos, code, ok := parseInterleaved(fs, args)
 	if !ok {
 		return code
 	}
 	if (*stdin && len(pos) != 1) || (!*stdin && len(pos) != 2) {
-		return e.errorf("usage: agk apply send <run-dir> (<file> | --stdin) [--timeout SECONDS]")
+		return e.errorf("usage: agk apply send <run-dir> (<file> | --stdin) [--fresh] [--timeout SECONDS]")
 	}
 	if *timeout <= 0 {
 		return e.errorf("--timeout must be a positive number of seconds, got %d", *timeout)
@@ -506,6 +575,14 @@ func (e *Env) ApplySend(ctx context.Context, args []string) int {
 	run, err := loadApplyRun(pos[0])
 	if err != nil {
 		return e.errorf("%v", err)
+	}
+	if *fresh {
+		if run.state.Worker.Harness != config.Pi {
+			return e.errorf("--fresh needs a pi applier")
+		}
+		if !run.state.FreshSessions {
+			return e.errorf("the run does not support fresh sessions and must be started again")
+		}
 	}
 	e.armBeat(run.state.Autopilot, run.state.AutopilotSession)
 	e.beatNow(ctx)
@@ -527,21 +604,38 @@ func (e *Env) ApplySend(ctx context.Context, args []string) int {
 	}
 	k := run.round + 1
 	report := filepath.Join(rundir.RoundDir(run.dir, k), apply.ReportFile)
-	prompt, err := apply.FixPrompt(k, string(msg), report, run.state.Notes, inlineRules(run.state.Worker))
+	var prompt string
+	if *fresh {
+		prompt, err = apply.FreshPrompt(k, run.state.Change, string(msg), report, run.state.Notes)
+	} else {
+		prompt, err = apply.FixPrompt(k, string(msg), report, run.state.Notes, inlineRules(run.state.Worker))
+	}
 	if err != nil {
 		return e.errorf("render prompt: %v", err)
 	}
 	if err := initRound(run.dir, k, prompt, "", ""); err != nil {
 		return e.errorf("%v", err)
 	}
-	line := kickoff(filepath.Join(rundir.RoundDir(run.dir, k), "prompt.md"))
+	promptPath := filepath.Join(rundir.RoundDir(run.dir, k), "prompt.md")
+	if *fresh {
+		if err := fsx.ReplaceFile(filepath.Join(rundir.RoundDir(run.dir, k), freshMarkerFile), nil, 0o644); err != nil {
+			return e.errorf("%v", err)
+		}
+	}
+	line := kickoff(promptPath)
+	if *fresh && companion != "" {
+		// Inside agterm the line is the extension command: it starts the new
+		// session and sends the kickoff line to it. Headless, the kickoff line
+		// is the prompt itself.
+		line = "/agk-fresh " + promptPath
+	}
 	if companion == "" {
 		driver, err := e.Driver(run.state.Worker.Harness)
 		if err != nil {
 			return e.errorf("%v", err)
 		}
 		files := applierPaths(run.dir, run.state.Worker.Harness)
-		code := e.headlessRound(ctx, driver, run.dir, run.root, k, run.state, files, line)
+		code := e.headlessRound(ctx, driver, run.dir, run.root, k, run.state, files, line, *fresh)
 		if c := e.printJSON(sendRound{Round: k}); c != ExitOK {
 			return c
 		}

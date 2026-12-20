@@ -381,6 +381,12 @@ a agk apply wait "$ad" | python3 -c 'import json,sys; r=json.load(sys.stdin); as
 tail -1 widget.go | grep -q 'applier round 2' || fail "a later done round did not touch widget.go"
 printf 'Note from stdin.\n' | a agk apply send "$ad" --stdin | grep -q '"round":3' || fail "apply send --stdin"
 grep -qx 'Note from stdin.' "$ad/rounds/3/note.md" || fail "apply send --stdin: note not stored"
+a agk apply wait "$ad" | grep -q '"round":3' || fail "apply wait round 3"
+# apply send --fresh: the same output as a plain send, plus a fresh marker next to the note
+sd="$(a agk apply send --fresh "$ad" anote.md)" || fail "apply send --fresh"
+[ "$sd" = '{"round":4,"started":true}' ] || fail "apply send --fresh output: $sd"
+[ -f "$ad/rounds/4/fresh" ] || fail "apply send --fresh: no fresh marker"
+cmp -s anote.md "$ad/rounds/4/note.md" || fail "apply send --fresh: note not stored"
 # outcomes: a played report (round added), a status played once, no code file for blocked
 stage "$ws/ap2" --change
 cd "$ws/ap2"

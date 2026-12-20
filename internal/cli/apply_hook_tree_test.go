@@ -96,7 +96,7 @@ func TestCompactionHookNoProgressStopsTheRound(t *testing.T) {
 	if code := runApply(h, "wait", dir); code != 0 {
 		t.Fatalf("wait exit %d, stderr %q", code, h.err)
 	}
-	if got := strings.TrimSpace(h.out.String()); got != `{"status":"needs-human","round":1,"reason":"compaction-loop"}` {
+	if got := strings.TrimSpace(h.out.String()); got != `{"status":"blocked","round":1,"reason":"compaction-loop","problem":"stopped in a compaction loop (no-progress)","fresh":true}` {
 		t.Errorf("wait = %s", got)
 	}
 }

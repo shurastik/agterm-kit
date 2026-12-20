@@ -172,7 +172,9 @@ reviewer's only writable directory `out/` (it writes `out/<k>.json`) and, for cl
   (Write rules are not matched). `extra_args` that widen this are refused by `agk review start`, and
   agk's mandatory flags come after the user's tuning.
 - Input reaches a live worker only as one typed line (`Read <prompt file> and follow it.` + Enter),
-  and only when its turn is over and no permission prompt is open.
+  and only when its turn is over and no permission prompt is open. A pi applier can also receive
+  `/agk-fresh <prompt file>` (a fresh round, see `agk apply send --fresh`), which starts a new
+  session of the same pi process and sends the kickoff line to it.
 - Model output is untrusted: rendered through `termsafe` before it reaches a terminal, never put into
   status markdown beyond fixed strings and counts.
 - Outside agterm (`AGTERM_ENABLED` unset) workers run inline in the foreground.

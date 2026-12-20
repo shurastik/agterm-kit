@@ -52,6 +52,10 @@ type Outcome struct {
 	Summary  string `json:"summary,omitempty"`
 	Problem  string `json:"problem,omitempty"`
 	Artifact string `json:"artifact,omitempty"`
+	// Fresh says the outcome is one the main session answers with a fresh
+	// session (`agk apply send --fresh`): a compaction loop, or a streak of
+	// looping rounds. It is absent when false.
+	Fresh bool `json:"fresh,omitempty"`
 	// Background is the number of background tasks and wakeups in flight when
 	// the applier is paused (Reason "background").
 	Background int `json:"background,omitempty"`
@@ -72,15 +76,48 @@ const (
 	ReasonAPIError = "api-error"
 )
 
-// ReasonCompactionLoop marks the needs-human outcome of a round whose pi
-// applier was stopped in a compaction loop (the round holds
-// CompactionLoopFile).
+// ReasonCompactionLoop marks the outcome of a round whose pi applier was
+// stopped in a compaction loop (the round holds CompactionLoopFile): needs-human
+// after a fresh round or in a run without fresh sessions, blocked with
+// fresh true otherwise.
 const ReasonCompactionLoop = "compaction-loop"
 
-// ReasonGenerationLoop marks the blocked outcome of a round whose pi applier
-// was stopped in a generation loop (the round holds GenerationLoopFile), and
-// the needs-human outcome of a second one in a row.
+// ReasonGenerationLoop marks the outcome of a round whose pi applier was
+// stopped in a generation loop (the round holds GenerationLoopFile): blocked
+// with fresh true when a streak of looping rounds ends at the round, needs-human
+// after a fresh round, blocked with no fresh otherwise.
 const ReasonGenerationLoop = "generation-loop"
+
+// History is the loop state of the rounds ending at k, computed by the caller.
+// Streak counts the looping rounds ending at k, k included (0 when round k is
+// not looping): a round is looping when it holds a compaction-loop or a
+// generation-loop marker and no valid report. Fresh says whether any of those
+// rounds holds the fresh marker. PrevGeneration says whether round k-1 holds a
+// generation-loop marker and no valid report. FreshSessions is the run's
+// fresh_sessions flag. CompactionRule is round k's compaction marker rule,
+// "" when there is no marker or it does not parse.
+type History struct {
+	Streak         int
+	Fresh          bool
+	PrevGeneration bool
+	FreshSessions  bool
+	CompactionRule string
+}
+
+// generationProblem is the problem of a generation loop outcome: the rule
+// and the tail of the response.
+func generationProblem(g *GenerationLoop) string {
+	return "stopped in a generation loop (" + g.Rule + "); end of the response:" + g.Tail
+}
+
+// compactionProblem is the problem of a compaction loop outcome: the applier
+// was stopped in a compaction loop, naming the marker's rule when it has one.
+func compactionProblem(rule string) string {
+	if rule == "" {
+		return "stopped in a compaction loop"
+	}
+	return "stopped in a compaction loop (" + rule + ")"
+}
 
 // Decide maps round k's report (nil when absent), the companion's matched
 // status, the wait error (nil, agterm.ErrGone or agterm.ErrTimeout) and the
@@ -94,19 +131,28 @@ const ReasonGenerationLoop = "generation-loop"
 // ended on an API error is not a missing report: it is `running` with reason
 // "retry" (agk apply wait retries it).
 //
-// loop says round k holds the compaction loop marker: the pi applier was
-// stopped and will write no report, so without a report the outcome is
-// needs-human with reason "compaction-loop" whatever the status, unless the
-// companion is gone.
+// loop says round k holds the compaction loop marker and generation is the
+// generation loop marker of round k (nil when there is none): the pi applier
+// was stopped and will write no report, so without a report the outcome is the
+// loop outcome ladder's. h is the history of the rounds ending at k (see
+// History). A companion that is gone decides as before, without the ladder.
 //
-// generation is the generation loop marker of round k (nil when there is
-// none): the pi applier was stopped in a generation loop and will write no
-// report, so without a report the outcome is blocked with reason
-// "generation-loop" and the problem naming the rule and quoting the tail,
-// whatever the status, unless the companion is gone. prevGeneration says
-// round k-1 ended on a generation loop too: the note that was sent did not
-// help, and the outcome is needs-human with reason "generation-loop".
-func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop bool, generation *GenerationLoop, prevGeneration bool) Outcome {
+// The ladder, in order, when the run supports fresh sessions:
+//  1. Any round of the streak is fresh: needs-human with the reason of round k
+//     (compaction-loop when it holds that marker, else generation-loop).
+//  2. Round k holds a compaction loop: blocked, reason compaction-loop, fresh
+//     true, no artifact, and a problem naming the marker's rule.
+//  3. The streak has 2 or more rounds: blocked, reason generation-loop, fresh
+//     true, no artifact, and the problem of the generation loop outcome.
+//  4. Otherwise: the generation loop outcome (blocked, reason generation-loop,
+//     no fresh).
+//
+// A run that does not support fresh sessions keeps the outcomes from before
+// the change: a compaction loop is needs-human with reason compaction-loop; a
+// generation loop is needs-human with reason generation-loop when round k-1
+// holds a generation-loop marker and no valid report, and rule 4's outcome
+// otherwise.
+func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop bool, generation *GenerationLoop, h History) Outcome {
 	if report != nil {
 		r, err := ParseReport(report)
 		if err != nil {
@@ -114,15 +160,30 @@ func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop
 		}
 		return Outcome{Status: r.Status, Round: k, Progress: r.Progress, Summary: r.Summary, Problem: r.Problem, Artifact: r.Artifact}
 	}
-	if loop && !errors.Is(waitErr, agterm.ErrGone) {
-		return Outcome{Status: "needs-human", Round: k, Reason: ReasonCompactionLoop}
-	}
-	if generation != nil && !errors.Is(waitErr, agterm.ErrGone) {
-		if prevGeneration {
+	if (loop || generation != nil) && !errors.Is(waitErr, agterm.ErrGone) {
+		if h.FreshSessions {
+			if h.Fresh {
+				reason := ReasonGenerationLoop
+				if loop {
+					reason = ReasonCompactionLoop
+				}
+				return Outcome{Status: "needs-human", Round: k, Reason: reason}
+			}
+			if loop {
+				return Outcome{Status: "blocked", Round: k, Reason: ReasonCompactionLoop, Fresh: true, Problem: compactionProblem(h.CompactionRule)}
+			}
+			if h.Streak >= 2 {
+				return Outcome{Status: "blocked", Round: k, Reason: ReasonGenerationLoop, Fresh: true, Problem: generationProblem(generation)}
+			}
+			return Outcome{Status: "blocked", Round: k, Reason: ReasonGenerationLoop, Problem: generationProblem(generation)}
+		}
+		if loop {
+			return Outcome{Status: "needs-human", Round: k, Reason: ReasonCompactionLoop}
+		}
+		if h.PrevGeneration {
 			return Outcome{Status: "needs-human", Round: k, Reason: ReasonGenerationLoop}
 		}
-		return Outcome{Status: "blocked", Round: k, Reason: ReasonGenerationLoop,
-			Problem: "stopped in a generation loop (" + generation.Rule + "); end of the response:" + generation.Tail}
+		return Outcome{Status: "blocked", Round: k, Reason: ReasonGenerationLoop, Problem: generationProblem(generation)}
 	}
 	var current *Turn
 	if turn != nil && turn.Round == k {

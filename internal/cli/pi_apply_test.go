@@ -196,6 +196,9 @@ func TestApplyStartPiCompanion(t *testing.T) {
 	if s.Session != "SESS-NEW" || s.TurnHooks || !reflect.DeepEqual(s.Worker, want) {
 		t.Errorf("worker.json = %+v", s)
 	}
+	if !s.FreshSessions {
+		t.Errorf("a pi run records fresh_sessions: %+v", s)
+	}
 	prompt := filepath.Join(dir, "rounds", "1", "prompt.md")
 	wantCmd := "'pi' '--agent-dir' '" + dir + "/pi' '--session-dir' '" + dir + "/pi/sessions' '--session-id' 'SESS-NEW'" +
 		" '--provider' 'ollama' '--model' 'm' '--thinking' 'medium' '--no-extensions' '-e' '" + dir + "/pi/agk-status.ts'" +
@@ -318,7 +321,7 @@ func TestApplyInlinePiCompactionLoopStart(t *testing.T) {
 		report bool
 		want   string
 	}{
-		"no report":   {false, `{"status":"needs-human","round":1,"reason":"compaction-loop"}`},
+		"no report":   {false, `{"status":"blocked","round":1,"reason":"compaction-loop","problem":"stopped in a compaction loop (turns)","fresh":true}`},
 		"report wins": {true, `{"status":"done","round":1,"progress":"7/7","summary":"all tasks, go test pass"}`},
 	} {
 		h, root := piHarness(t, false, "max_context = 75000\n")
@@ -362,7 +365,7 @@ func TestApplyInlinePiCompactionLoopSend(t *testing.T) {
 	if code := runApply(h, "wait", dir); code != 0 {
 		t.Fatalf("wait exit %d: %s", code, h.err)
 	}
-	if got := strings.TrimSpace(h.out.String()); got != `{"status":"needs-human","round":2,"reason":"compaction-loop"}` {
+	if got := strings.TrimSpace(h.out.String()); got != `{"status":"blocked","round":2,"reason":"compaction-loop","problem":"stopped in a compaction loop (turns)","fresh":true}` {
 		t.Errorf("wait = %s", got)
 	}
 }

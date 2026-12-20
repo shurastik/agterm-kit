@@ -406,23 +406,25 @@ case "$cmd $sub" in
   ;;
 "apply send")
   shift 2
-  d=""; notefile=""; stdin=0
+  d=""; notefile=""; stdin=0; fresh=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --stdin) stdin=1; shift ;;
+      --fresh) fresh=1; shift ;;
       -*) die "unknown flag $1" ;;
       *) if [ -z "$d" ]; then d="$1"; else notefile="$1"; fi; shift ;;
     esac
   done
   dir="$(apply_run "$d")" || exit 1
   if [ "$stdin" = 1 ] && [ -n "$notefile" ]; then die "give a note file or --stdin, not both"; fi
-  if [ "$stdin" = 0 ] && [ -z "$notefile" ]; then die "usage: agk apply send <dir> (<file>|--stdin)"; fi
+  if [ "$stdin" = 0 ] && [ -z "$notefile" ]; then die "usage: agk apply send <dir> (<file>|--stdin) [--fresh]"; fi
   k="$(cat "$dir/round")"
   [ -f "$dir/rounds/$k/report.json" ] || die "round $k of $dir is still running; wait for it first"
   next=$((k + 1)); mkdir -p "$dir/rounds/$next"
   if [ "$stdin" = 1 ]; then cat > "$dir/rounds/$next/note.md"
   else [ -r "$notefile" ] || die "read note: $notefile: no such file"; cp "$notefile" "$dir/rounds/$next/note.md"
   fi
+  if [ "$fresh" = 1 ]; then : > "$dir/rounds/$next/fresh"; fi
   while IFS= read -r line || [ -n "$line" ]; do note "note: $line"; done < "$dir/rounds/$next/note.md"
   echo "$next" > "$dir/round"
   printf '{"round":%s,"started":true}\n' "$next"

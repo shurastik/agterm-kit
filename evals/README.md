@@ -76,6 +76,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-disputed-finding` | `agk-autopilot` | Disputed plan finding |
 | `autopilot-blocked` | `agk-autopilot` | Blocked on tasks |
 | `autopilot-generation-loop` | `agk-autopilot` | Stopped in a generation loop |
+| `autopilot-fresh-round` | `agk-autopilot` | Stopped in a compaction loop, sent a fresh round |
 | `autopilot-verify-critical` | `agk-autopilot` | Verify CRITICAL |
 | `autopilot-verify-warning` | `agk-autopilot` | Decision written after verify |
 | `autopilot-changed-during-verify` | `agk-autopilot` | Code changed during verify |
@@ -122,8 +123,8 @@ review) and then to run the `agk-archive` skill.
   start); `apply wait <dir>` plays `apply-round-<k>.json` (a done report by default, which writes
   `widget.go` so a diff review has a scope, a later round appends a line to it), after the status of
   `apply-wait-<k>.json` when the case holds one (played once: `needs-human`, `cancelled`);
-  `apply send <dir> (<file>|--stdin)` logs the note lines and moves to the next round, refused while
-  the round runs. Run from the worktree, the stand-in works on that directory but logs and plays the
+  `apply send <dir> (<file>|--stdin) [--fresh]` logs the note lines and moves to the next round, refused while
+  the round runs; a `--fresh` send also records the `fresh` marker next to the note. Run from the worktree, the stand-in works on that directory but logs and plays the
   outcomes of the main workspace (`git config eval.log`). `sync <change> [--no-pull]` logs its call and prints `rebased: false`, or `true` on the
   n-th call when the case holds a `sync-rebased-<n>` marker (a rebasing sync also changes the
   workspace fingerprint, as a moved merge base does, so `review fresh` turns false); it exits 1 on a

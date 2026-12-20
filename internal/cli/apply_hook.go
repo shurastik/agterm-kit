@@ -35,6 +35,9 @@ const (
 	// hookGeneration is not a claude hook either: the pi applier's extension
 	// runs it when a generation rule fires.
 	hookGeneration = "generation"
+	// hookSession is not a claude hook either: the pi applier's extension runs it
+	// when a new session starts, to record the new session id in worker.json.
+	hookSession = "session"
 )
 
 // applierSettings is the settings layer of a claude applier: the deny rules of
@@ -150,6 +153,9 @@ func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 	}
 	if len(args) > 0 && args[0] == hookGeneration {
 		return e.generationHook(ctx, args[1:])
+	}
+	if len(args) > 0 && args[0] == hookSession {
+		return e.sessionHook(ctx, args[1:])
 	}
 	if len(args) != 2 || (args[0] != hookTurn && args[0] != hookStop && args[0] != hookFail) {
 		return ExitOK
@@ -343,6 +349,51 @@ func (e *Env) generationHook(ctx context.Context, args []string) int {
 	}
 	fmt.Fprintln(e.Stdout, "stop")
 	return ExitOK
+}
+
+// sessionHook implements the hidden `agk apply hook session <run-dir> <id>`,
+// run by a pi applier's extension on session_start with reason "new". It
+// rewrites only `session` in worker.json, so the run stays the truth on disk
+// for tools that read it. The id must match the charset NewSessionID
+// produces plus `-` and `_`; anything else is refused. Whatever goes wrong it
+// prints nothing and exits 0: the hook must never fail pi.
+func (e *Env) sessionHook(ctx context.Context, args []string) int {
+	if len(args) != 2 {
+		return ExitOK
+	}
+	dir, id := args[0], args[1]
+	if !validSessionID(id) {
+		return ExitOK
+	}
+	if _, err := rundir.Root(dir, rundir.Applies); err != nil {
+		return ExitOK
+	}
+	var st applyState
+	have, err := rundir.ReadJSON(dir, workerFile, &st)
+	if err != nil || !have {
+		return ExitOK
+	}
+	st.Session = id
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return ExitOK
+	}
+	_ = fsx.ReplaceFile(filepath.Join(dir, workerFile), append(b, '\n'), 0o644)
+	return ExitOK
+}
+
+// validSessionID reports whether id is the charset NewSessionID produces plus
+// `-` and `_`, and is not empty.
+func validSessionID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, r := range id {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // appendCompaction adds rec to the round directory's compaction records and

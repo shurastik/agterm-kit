@@ -87,17 +87,17 @@ in.
      `length` stop) and agk stopped its turn. Read the quoted end of the response in `problem`,
      decide what the applier was stuck on (or show the question to the user), and send a note
      (step 3) to continue.
+   - `blocked` with `fresh` `true` (pi applier only, `reason` `generation-loop` or `compaction-loop`): the applier looped — a repeated paragraph, a `length` stop, a too-long response, or too many compactions — and the streak of looping rounds holds no fresh round yet. It names no artifact. The main session decides what the applier was stuck on (read the quoted end of the response in `problem`), writes the note and sends it with `agk apply send --fresh` (step 3), without asking the user, which starts the round in a new session of the pi applier and records the new session id. The next wait decides again; a `needs-human` after a fresh loop means the fresh session did not help either.
    - `needs-human`: `reason` `permission` (a permission prompt is open in the companion),
      `no-report` (the turn ended without a report, often a question), `invalid-report` or
      `api-error` (the model endpoint kept failing: agk retried the turn 8 times over about two
      hours, or the retry line never started). Tell the user to look at the companion; wait again or
-     send a note once it is resolved. `compaction-loop` (pi applier only): pi kept compacting
-     instead of working (too often, with ever-growing summaries, or reading without changing a
-     file for 3 compactions in a row), so agk stopped its turn; tell the user to look at the session and decide:
-     close it and restart the change in smaller rounds, or raise `max_context`. A note sent into
-     the same session usually loops again. `generation-loop` (pi applier only): the applier's
-     round before also ended on a generation loop without a report, so the note did not help;
-     tell the user to look at the session and decide what to do. A wait again on a `needs-human` that nothing has changed
+     send a note once it is resolved. A `needs-human` with `reason` `generation-loop` or
+     `compaction-loop` (pi applier only): the applier looped in a round that already holds `fresh`,
+     so the fresh session did not help either; tell the user to look at the session and decide:
+     close it and restart the change in smaller rounds, or raise `max_context`. `compaction-loop`
+     and the repeated `generation-loop` are `blocked` with `fresh` `true`, never `needs-human`.
+     A wait again on a `needs-human` that nothing has changed
      since does not return at once: it blocks until the prompt is answered, the applier moves (a
      new turn, the report) or the timeout passes, so start it in the background right after telling
      the user.
@@ -113,6 +113,7 @@ in.
 3. **Send** the next round: review findings, the user's notes, or both, as markdown:
    ```bash
    agk apply send <dir> <file>       # or: ... --stdin < file
+   agk apply send --fresh <dir> <file>   # a fresh session of a pi applier (blocked + fresh true)
    ```
    stdout: `{"round":K,"started":true}`; then back to step 2. agk waits (default 600 s) for the
    applier's turn to end and types one line into it pointing at the new round's prompt. If `started`

@@ -184,12 +184,12 @@ reviewer's only writable directory `out/` (it writes `out/<k>.json`) and, for cl
 ## Workflow
 
 Follow `~/.claude/CLAUDE.md`: OpenSpec explore -> propose -> apply (TDD) -> codex review -> `/openspec-verify-change`
-(0 CRITICAL) -> archive. Open work lives in `BACKLOG.md` (see Task tracking).
+(0 CRITICAL) -> archive. Open work lives in `docs/backlog/` (see Task tracking).
 
 ## Task tracking
 
-Open work that is not yet an OpenSpec change lives in `BACKLOG.md` at the project root: one `##` section per item (kind and description), newest first, an epic's open children nested as `###`. It is the only place open work is tracked outside OpenSpec changes. Do not use markdown TODO lists or Todo-style agent tools.
+Open work that is not yet an OpenSpec change lives in `docs/backlog/<slug>.md` at the project root, one file per item. It is the only place open work is tracked outside OpenSpec changes; a project with no open work has no `docs/backlog/` directory. Do not use TodoWrite or markdown TODO lists. The slug is lowercase kebab-case ASCII that names the item. Optional frontmatter holds only `worth` (`yes`, `no` or `later`), `where` (`path` or `path:line`), `added` (`YYYY-MM-DD`, never rewritten) and, for an epic's child, `epic` (the epic's slug); then an H1 title and a free body that states the kind and the description. An epic's body ends with a `Children:` list of its child slugs. The `/backlog <slug>` skill briefs an item (workspace copy: `~/Projects/.claude/skills/backlog/SKILL.md`).
 
-- When you turn a backlog entry into an OpenSpec change, remove that entry from `BACKLOG.md`.
-- When you find a bug or follow-up outside the current change's scope, append a new section to `BACKLOG.md` instead of doing the work silently.
+- When you turn a backlog item into an OpenSpec change, delete its file in the commit that adds the change; an item fixed directly is deleted in the commit that lands the fix. Deleting a child also removes its slug from the epic's `Children:` list (drop the list once it is empty); deleting an epic deletes the children its change covers and turns each remaining child into a top-level item (remove its `epic:` and add a `Was part of: <epic title>` line to its body).
+- When you find a bug or follow-up outside the current change's scope, first check that no existing item describes it (sharpen that item in place if one does), otherwise add a new `docs/backlog/<slug>.md`, instead of doing the work silently. Commit item files with the session's work at session close; never leave them uncommitted.
 - Durable knowledge that agents need across sessions goes into a `## Project notes` section of this file, one bullet per note.

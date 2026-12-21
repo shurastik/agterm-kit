@@ -170,6 +170,30 @@ func TestRulesContradiction(t *testing.T) {
 	}
 }
 
+// The rules outlive the round prompt, so they alone must lead to the report.
+func TestRulesReportPath(t *testing.T) {
+	r := rulesWhitespaceCollapsed(Rules())
+	for _, want := range []string{
+		"`report.json` in the directory of the round prompt that the latest kickoff line named",
+		"`<run>/rounds/<k>/prompt.md` gives `<run>/rounds/<k>/report.json`",
+		"never another file name, extension or round number",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("rules lack %q", want)
+		}
+	}
+}
+
+func TestPiRulesReportPathInNotes(t *testing.T) {
+	want := "At the start of every round, write the round's report path into `" + testNotes + "`"
+	if !strings.Contains(rulesWhitespaceCollapsed(PiRules(testNotes)), want) {
+		t.Errorf("pi rules lack %q", want)
+	}
+	if strings.Contains(rulesWhitespaceCollapsed(Rules()), "report path into") {
+		t.Error("the common rules name the pi notes line")
+	}
+}
+
 func rulesWhitespaceCollapsed(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }

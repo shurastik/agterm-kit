@@ -12,6 +12,7 @@ import (
 
 	"github.com/shurastik/agterm-kit/internal/agterm"
 	"github.com/shurastik/agterm-kit/internal/agterm/agtermtest"
+	"github.com/shurastik/agterm-kit/internal/config"
 )
 
 // An existing file must not turn a spent budget into an endless loop: the
@@ -734,5 +735,67 @@ func TestTypeWhenIdleHungScreenReadEndsWithTheBudget(t *testing.T) {
 	}
 	if got := types(h); len(got) != 0 {
 		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestIdleConfirmer(t *testing.T) {
+	t.Run("changing screen is not confirmed", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.ctl.TextSeq = []agtermtest.TextResult{{Out: "Working (5s)"}, {Out: "Working (10s)"}, {Out: "Working (15s)"}}
+		c := newIdleConfirmer()
+		if c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("first check has no previous screen")
+		}
+		if c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("a changing screen is not confirmed")
+		}
+	})
+	t.Run("still screen with the working indicator is not confirmed", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.ctl.TextOut = "Working (5s)\n  esc to interrupt\n"
+		c := newIdleConfirmer()
+		c.check(context.Background(), h.ctl, "C-1")
+		if c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("a screen with the working indicator is not confirmed")
+		}
+	})
+	t.Run("still screen with a dialog is not confirmed", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.ctl.TextOut = "Do you trust this folder?\n  1. Yes\n  press enter to confirm\n"
+		c := newIdleConfirmer()
+		c.check(context.Background(), h.ctl, "C-1")
+		if c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("a screen with a dialog is not confirmed")
+		}
+	})
+	t.Run("still clean screen is confirmed on the second check", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.ctl.TextOut = "idle composer\n› \n"
+		c := newIdleConfirmer()
+		if c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("first check has no previous screen")
+		}
+		if !c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("a still clean screen is confirmed on the second check")
+		}
+	})
+	t.Run("a read error is confirmed", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.ctl.TextErr = errors.New("boom")
+		c := newIdleConfirmer()
+		if !c.check(context.Background(), h.ctl, "C-1") {
+			t.Error("a screen that cannot be read is confirmed")
+		}
+	})
+}
+
+func TestCodexIdleConfirmerNilForOtherHarnesses(t *testing.T) {
+	for _, harness := range []string{"claude", "pi", ""} {
+		if c := codexIdleConfirmer(harness); c != nil {
+			t.Errorf("codexIdleConfirmer(%q) = %v, want nil", harness, c)
+		}
+	}
+	if c := codexIdleConfirmer(config.Codex); c == nil {
+		t.Error("codexIdleConfirmer(codex) is nil")
 	}
 }

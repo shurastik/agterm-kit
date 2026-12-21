@@ -491,7 +491,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 		}
 		left = rest
 		if timedOut {
-			left = statusCheck // nothing changed: decide once from the current state
+			left = decideBudget(run.state.Worker.Harness) // nothing changed: decide once from the current state
 		}
 	}
 	report, err := readReport(run.dir, run.round)
@@ -534,7 +534,7 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 		}
 	}
 	if !found && werr == nil && status == "" {
-		status, werr, _, _ = e.waitSliced(ctx, companion, []string{"completed", "blocked", "idle"}, left, reportPath(run.dir, run.round))
+		status, werr = e.waitTurnOver(ctx, run, companion, left)
 	}
 	if werr != nil && !errors.Is(werr, agterm.ErrGone) && !errors.Is(werr, agterm.ErrTimeout) {
 		return e.errorf("wait for applier %s: %v", companion, werr)
@@ -553,6 +553,31 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 type sendRound struct {
 	Round   int   `json:"round"`
 	Started *bool `json:"started,omitempty"`
+}
+
+// waitTurnOver waits up to left for the end of the turn of an applier without
+// turn state, or for its report. The status decides, but a codex applier's can
+// read idle for a moment mid-turn: its idle counts only once the screen
+// confirms it, and an active sends the wait back to the turn's end.
+func (e *Env) waitTurnOver(ctx context.Context, run applyRun, companion string, left time.Duration) (status string, err error) {
+	path := reportPath(run.dir, run.round)
+	confirm := codexIdleConfirmer(run.state.Worker.Harness)
+	// Waits that succeed take time too: one deadline bounds them all.
+	deadline := e.Now().Add(left)
+	for {
+		status, err, _, left = e.waitSliced(ctx, companion, []string{"completed", "blocked", "idle"}, left, path)
+		if err != nil || status != "idle" || confirm == nil {
+			return status, err
+		}
+		left = min(left, deadline.Sub(e.Now()))
+		status, err, left = e.confirmIdle(ctx, companion, confirm, left, func() bool { return fileExists(path) })
+		if err != nil || status != "active" {
+			return status, err
+		}
+		if left = min(left, deadline.Sub(e.Now())); left <= 0 {
+			return "", agterm.ErrTimeout
+		}
+	}
 }
 
 // ApplySend implements `agk apply send <run-dir> (<file> | --stdin) [--fresh] [--timeout SECONDS]`.

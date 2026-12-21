@@ -91,8 +91,10 @@ in.
    - `needs-human`: `reason` `permission` (a permission prompt is open in the companion),
      `no-report` (the turn ended without a report, often a question), `invalid-report` or
      `api-error` (the model endpoint kept failing: agk retried the turn 8 times over about two
-     hours, or the retry line never started). Tell the user to look at the companion; wait again or
-     send a note once it is resolved. A `needs-human` with `reason` `generation-loop` or
+     hours, or the retry line never started). On `no-report`, first check whether
+     `<dir>/rounds/<round>/report.json` exists: if it does, wait again at once, the wait picks it up.
+     Otherwise tell the user to look at the companion; wait again or send a note once it is
+     resolved. A `needs-human` with `reason` `generation-loop` or
      `compaction-loop` (pi applier only): the applier looped in a round that already holds `fresh`,
      so the fresh session did not help either; tell the user to look at the session and decide:
      close it and restart the change in smaller rounds, or raise `max_context`. `compaction-loop`

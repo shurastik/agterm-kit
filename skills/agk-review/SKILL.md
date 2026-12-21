@@ -51,10 +51,16 @@ companion stays open between rounds; you close it when the loop is over.
      our side, then either `agk review send <dir>` (retry in the same reviewer) or start over at
      step 1.
    - `needs-human`: the reviewer needs the user, and no outcome was recorded. `reason`:
-     - `no-output`: its turn ended without a review file, often a question. Tell the user to look
-       at the reviewer companion and answer there (show them what is known), then wait again.
+     - `no-output`: its turn ended without a review file, often a question. First check whether
+       `<dir>/out/<round>.json` exists: if it does, wait again at once, the wait picks it up. If
+       not, tell the user to look at the reviewer companion and answer there (show them what is
+       known), then wait again.
      - `permission`: it asks for permission. Ask the user to answer in the companion, then wait
        again.
+     A wait again on a `needs-human` that nothing has changed since does not return at once: it
+     blocks until the output file appears, the reviewer works again, a permission prompt opens or
+     closes, the companion is gone or the timeout passes, so start it in the background right after
+     telling the user.
    - `cancelled`: the user closed the companion. Ask before restarting.
    - `running`: the timeout passed while the round still runs. Tell the user and wait again.
    - exit 1: agk error on stderr (bad run dir, unreadable outcome); report it.

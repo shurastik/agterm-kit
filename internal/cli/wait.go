@@ -67,7 +67,13 @@ func (e *Env) ReviewWait(ctx context.Context, args []string) int {
 	case !run.state.Interactive:
 		return e.errorf("%s was started by an older agk and has no outcome for round %d; start a new review", run.dir, k)
 	}
-	return e.waitInteractive(ctx, run, k, companion, time.Duration(timeout)*time.Second)
+	// A needs-human this wait already printed and nothing changed since: "wait
+	// again" waits for a change.
+	code, done, left := e.holdRepeatedReview(ctx, run, k, companion, time.Duration(timeout)*time.Second)
+	if done {
+		return code
+	}
+	return e.waitInteractive(ctx, run, k, companion, left)
 }
 
 // Files of an interactive round in rounds/<k>/.
@@ -134,6 +140,10 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 	// with an invalid output file on disk, ends its turn for the fix-up
 	// decision. A claude reviewer's status comes from agk's own hooks.
 	settle := codexSettler(run.state.Worker.Harness, "its output file", func() bool { return fileExists(out) })
+	// A codex reviewer's status can also read idle for a moment mid-turn: its
+	// idle ends the turn only once the screen confirms it.
+	confirm := codexIdleConfirmer(run.state.Worker.Harness)
+	idleConfirmed := confirm == nil
 	// One deadline for the whole wait: what is left is the smaller of the
 	// budget the slices still count and the clock's remainder, so waits that
 	// succeeded (and took time) spend it too.
@@ -169,14 +179,14 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 				settle.reset()
 			}
 		}
-		act := review.Decide(k, raw, exists, status, werr, fixups, started, settled)
+		act := review.Decide(k, raw, exists, status, werr, fixups, started, settled, idleConfirmed)
 		switch act.Kind {
 		case review.Completed:
 			return e.recordCompleted(ctx, run, k, act.Review, rep)
 		case review.RecordBlocked:
 			return e.recordBlocked(ctx, run, k, act.Reason, raw, rep)
 		case review.NeedsHuman:
-			return e.printJSON(waitOutcome{Status: "needs-human", Round: k, Reason: act.Reason})
+			return e.reviewNeedsHumanOutcome(run.dir, k, act.Reason, status)
 		case review.Cancelled:
 			return e.printJSON(waitOutcome{Status: "cancelled", Round: k})
 		case review.Running:
@@ -196,6 +206,17 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 			continue
 		}
 		status, werr, left = e.waitStep(ctx, run, k, companion, fixups, started, left)
+		if confirm != nil && werr == nil && status == "idle" {
+			left = min(left, deadline.Sub(e.Now()))
+			status, werr, left = e.confirmIdle(ctx, companion, confirm, left, func() bool {
+				raw, exists, err := readOutput(out)
+				return err == nil && exists && validOutput(raw)
+			})
+			idleConfirmed = status == "idle"
+			if status == "active" {
+				status = "" // the turn runs on: back to the normal step
+			}
+		}
 		if werr != nil && !errors.Is(werr, agterm.ErrGone) && !errors.Is(werr, agterm.ErrTimeout) {
 			return e.errorf("wait for reviewer %s: %v", companion, werr)
 		}
@@ -258,7 +279,7 @@ func (e *Env) typeFixup(ctx context.Context, run reviewRun, k int, companion str
 		case errors.Is(err, agterm.ErrGone):
 			return ptr(e.printJSON(waitOutcome{Status: "cancelled", Round: k}))
 		case errors.Is(err, errPrompt):
-			return ptr(e.printJSON(waitOutcome{Status: "needs-human", Round: k, Reason: review.ReasonPermission}))
+			return ptr(e.reviewNeedsHumanOutcome(run.dir, k, review.ReasonPermission, "blocked"))
 		case errors.Is(err, agterm.ErrTimeout):
 			return ptr(e.printJSON(waitOutcome{Status: "running", Round: k}))
 		}

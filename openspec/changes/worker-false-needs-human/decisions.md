@@ -26,3 +26,12 @@ These are the decisions the model took in place of the user during this autopilo
 - Open: foreign paths in the checkout: `openspec/changes/autopilot-existing-change/`.
 - Decision: run the applier in a worktree.
 - Why: the other change's untracked files must stay out of this change's diff and review.
+
+## D6 [scope] Same closed-companion race in the repeated apply wait
+- Open: code review round 1 ("Перечитайте результат перед возвратом cancelled") found that the new
+  repeated review wait prints `cancelled` over an output written just before the companion closed. The
+  older repeated apply wait (`holdRepeated`) has the same race with `report.json`.
+- Decision: fix the review side in this change; leave the apply side alone and file it as
+  `docs/backlog/repeated-apply-wait-loses-report-when-companion-closes.md`.
+- Why: the apply side is existing code that this change only refactored, and its requirement is not
+  part of this plan.

@@ -12,6 +12,8 @@ compact before you finish, and after a compaction you would start over. So:
 - Keep working notes in `{{.Notes}}`: decisions taken, signatures and locations you rely on, the
   task you are on and what comes next. Update it after every task and whenever you learn something
   you would need again. agk never reads or creates this file for you.
+- At the start of every round, write the round's report path into `{{.Notes}}`: `report.json` next to
+  the round prompt you were told to read. Replace the path of the round before.
 - At the start of every later round, and right after a compaction, read `{{.Notes}}` first. Find
   the open tasks with `grep -n '^- \[ \]' <tasks file>` instead of reading the plan again, then
   continue with the first open task.

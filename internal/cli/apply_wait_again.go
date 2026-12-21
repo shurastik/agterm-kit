@@ -12,6 +12,7 @@ import (
 
 	"github.com/shurastik/agterm-kit/internal/agterm"
 	"github.com/shurastik/agterm-kit/internal/apply"
+	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/rundir"
 )
 
@@ -55,6 +56,31 @@ func (e *Env) emitApply(run applyRun, o apply.Outcome, status string) int {
 	return e.printJSON(o)
 }
 
+// waitChange is waitPolling for a repeated wait: it goes on when Wait answers a
+// status outside until, which is no answer but still spends a slice.
+func (e *Env) waitChange(ctx context.Context, companion string, until []string, left time.Duration, changed func() bool) (status string, err error, found bool, rest time.Duration) {
+	for {
+		status, err, found, rest = e.waitPolling(ctx, companion, until, left, changed)
+		if err != nil || found || slices.Contains(until, status) {
+			return status, err, found, rest
+		}
+		left = rest - min(pollSlice, rest)
+		if left <= 0 {
+			return status, agterm.ErrTimeout, false, 0
+		}
+	}
+}
+
+// decideBudget is what a repeated wait whose timeout passed with nothing
+// changed gets to decide once from the current state: a status query and, for
+// a codex worker, the two screen reads that confirm an idle.
+func decideBudget(harnessName string) time.Duration {
+	if harnessName == config.Codex {
+		return statusCheck + 2*pollSlice
+	}
+	return statusCheck
+}
+
 // holdRepeated is the start of a wait on a round whose last printed outcome was
 // a needs-human that still stands (the same turn state and report; for a
 // permission prompt, the prompt still open): it waits for a change instead of
@@ -85,21 +111,7 @@ func (e *Env) holdRepeated(ctx context.Context, run applyRun, companion string, 
 		until = []string{"blocked"}
 	}
 	cancelled := func() int { return e.emitApply(run, apply.Outcome{Status: "cancelled", Round: k}, "") }
-	var status string
-	var werr error
-	var found bool
-	for {
-		status, werr, found, rest = e.waitPolling(ctx, companion, until, left, changed)
-		if werr != nil || found || slices.Contains(until, status) {
-			break
-		}
-		// A status outside what was asked for is no answer; it still spends a slice.
-		left = rest - min(pollSlice, rest)
-		if left <= 0 {
-			werr, rest = agterm.ErrTimeout, 0
-			break
-		}
-	}
+	status, werr, found, rest := e.waitChange(ctx, companion, until, left, changed)
 	switch {
 	case errors.Is(werr, agterm.ErrGone):
 		return cancelled(), true, rest, false

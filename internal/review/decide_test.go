@@ -20,6 +20,7 @@ func TestDecide(t *testing.T) {
 		fixups       int
 		fixupStarted bool
 		settled      bool
+		unconfirmed  bool // a codex reviewer's idle that its screen does not confirm
 		want         Kind
 		reason       string
 	}{
@@ -85,10 +86,18 @@ func TestDecide(t *testing.T) {
 		{name: "settled, gone", output: invalid, exists: true, status: "active", waitErr: agterm.ErrGone, settled: true, want: Cancelled},
 		{name: "settled, timeout", output: invalid, exists: true, status: "active", waitErr: agterm.ErrTimeout, settled: true, want: Running},
 		{name: "settled, blocked", output: invalid, exists: true, status: "blocked", settled: true, want: NeedsHuman, reason: "permission"},
+
+		// An idle the screen does not confirm is no turn end; it changes nothing else.
+		{name: "unconfirmed idle, no output", status: "idle", unconfirmed: true, want: KeepWaiting},
+		{name: "unconfirmed idle, invalid output", output: invalid, exists: true, status: "idle", unconfirmed: true, want: KeepWaiting},
+		{name: "unconfirmed idle, valid output", output: valid, exists: true, status: "idle", unconfirmed: true, want: Completed},
+		{name: "unconfirmed, completed, no output", status: "completed", unconfirmed: true, want: NeedsHuman, reason: "no-output"},
+		{name: "unconfirmed, blocked", status: "blocked", unconfirmed: true, want: NeedsHuman, reason: "permission"},
+		{name: "unconfirmed idle, settled screen", output: invalid, exists: true, status: "idle", settled: true, unconfirmed: true, want: Fixup},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			a := Decide(2, c.output, c.exists, c.status, c.waitErr, c.fixups, c.fixupStarted, c.settled)
+			a := Decide(2, c.output, c.exists, c.status, c.waitErr, c.fixups, c.fixupStarted, c.settled, !c.unconfirmed)
 			if a.Kind != c.want || a.Reason != c.reason {
 				t.Fatalf("got %s/%q, want %s/%q", a.Kind, a.Reason, c.want, c.reason)
 			}
@@ -108,7 +117,7 @@ func TestDecide(t *testing.T) {
 
 func TestDecideOtherWaitErrorIsNotSwallowed(t *testing.T) {
 	// Any other wait error is the caller's to report; Decide treats it as no news.
-	a := Decide(1, nil, false, "", errors.New("boom"), 0, false, false)
+	a := Decide(1, nil, false, "", errors.New("boom"), 0, false, false, true)
 	if a.Kind != KeepWaiting {
 		t.Fatalf("kind = %s", a.Kind)
 	}

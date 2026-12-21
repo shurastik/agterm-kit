@@ -190,6 +190,46 @@ var codexDialogMarkers = []string{
 	"allow command?",
 }
 
+// codexWorkingMarkers are the markers of codex's working indicator, matched
+// case-insensitively. They say the turn is still going, whatever the status says.
+var codexWorkingMarkers = []string{
+	"esc to interrupt",
+}
+
+// screenTail returns the last dialogLines lines of screen, trailing blank
+// lines not counted, lower-cased.
+func screenTail(screen string) string {
+	lines := strings.Split(strings.TrimRight(screen, " \t\r\n"), "\n")
+	if len(lines) > dialogLines {
+		lines = lines[len(lines)-dialogLines:]
+	}
+	return strings.ToLower(strings.Join(lines, "\n"))
+}
+
+// screenWatch is the shared screen-read helper of the settler and the
+// idleConfirmer: it reads the companion's screen and reports whether it is
+// identical to the previous read, one poll slice apart.
+type screenWatch struct {
+	prev     string
+	havePrev bool
+}
+
+// reset forgets the previous screen: the next read only records one.
+func (w *screenWatch) reset() { w.prev, w.havePrev = "", false }
+
+// read reads the companion's screen and reports whether it is identical to
+// the previous read. On a read error it forgets the previous screen.
+func (w *screenWatch) read(ctx context.Context, ctl agterm.Ctl, companion string) (screen string, same bool, err error) {
+	screen, err = ctl.Text(ctx, companion, settleLines)
+	if err != nil {
+		w.reset()
+		return "", false, err
+	}
+	same = w.havePrev && screen == w.prev
+	w.prev, w.havePrev = screen, true
+	return screen, same, nil
+}
+
 // settler decides, for a codex worker whose agterm status never reports the
 // end of its turn, that the turn is over anyway: the round's outcome is on
 // disk (evidence), the screen has not changed since the previous check and it
@@ -198,8 +238,7 @@ var codexDialogMarkers = []string{
 type settler struct {
 	what     string      // the evidence, named for the warning ("round 1")
 	evidence func() bool // the round's outcome is on disk
-	prev     string
-	havePrev bool
+	watch    screenWatch
 }
 
 func newSettler(what string, evidence func() bool) *settler {
@@ -207,23 +246,20 @@ func newSettler(what string, evidence func() bool) *settler {
 }
 
 // reset forgets the previous screen: the next check only records one.
-func (s *settler) reset() { s.prev, s.havePrev = "", false }
+func (s *settler) reset() { s.watch.reset() }
 
 // check reports whether the turn looks over. Without evidence, or when the
 // screen cannot be read, it forgets the previous screen and reports false, so
 // the status rule stays.
 func (s *settler) check(ctx context.Context, ctl agterm.Ctl, companion string) bool {
 	if !s.evidence() {
-		s.reset()
+		s.watch.reset()
 		return false
 	}
-	screen, err := ctl.Text(ctx, companion, settleLines)
+	screen, same, err := s.watch.read(ctx, ctl, companion)
 	if err != nil {
-		s.reset()
 		return false
 	}
-	same := s.havePrev && screen == s.prev
-	s.prev, s.havePrev = screen, true
 	return same && !hasDialog(screen)
 }
 
@@ -238,6 +274,69 @@ func codexSettler(harnessName, what string, evidence func() bool) *settler {
 	return newSettler(what, evidence)
 }
 
+// idleConfirmer confirms that a codex worker's idle status is the end of its
+// turn, not a mid-turn flicker: two screen reads one poll slice apart are
+// identical and their last lines carry neither a codex dialog nor codex's
+// working indicator. It needs no evidence and is nil for every harness but
+// codex.
+type idleConfirmer struct {
+	watch screenWatch
+}
+
+func newIdleConfirmer() *idleConfirmer {
+	return &idleConfirmer{}
+}
+
+// codexIdleConfirmer is the idleConfirmer of a worker started with
+// harnessName, or nil for every harness but codex.
+func codexIdleConfirmer(harnessName string) *idleConfirmer {
+	if harnessName != config.Codex {
+		return nil
+	}
+	return newIdleConfirmer()
+}
+
+// check reports whether the screen confirms the turn is over. A screen that
+// cannot be read confirms: it cannot say the turn is not over.
+func (c *idleConfirmer) check(ctx context.Context, ctl agterm.Ctl, companion string) bool {
+	screen, same, err := c.watch.read(ctx, ctl, companion)
+	if err != nil {
+		return true
+	}
+	return same && !hasDialog(screen) && !hasWorking(screen)
+}
+
+// confirmIdle follows a codex worker whose status reads idle while its round
+// has no outcome on disk: it waits, up to left, for the status to change, for
+// outcome to report true or for c to confirm the idle on the screen, checking
+// the last two between slices. It returns idle when the idle stands (the
+// outcome is there or the screen confirms the end of the turn), else the new
+// status or the wait's error, and the unused budget.
+func (e *Env) confirmIdle(ctx context.Context, companion string, c *idleConfirmer, left time.Duration, outcome func() bool) (string, error, time.Duration) {
+	if outcome() {
+		return "idle", nil, left
+	}
+	if left <= 0 {
+		return "", agterm.ErrTimeout, 0
+	}
+	c.watch.reset()
+	end := e.Now().Add(left)
+	status, err, found, rest := e.waitPolling(ctx, companion, []string{"active", "completed", "blocked"}, left, func() bool {
+		if outcome() {
+			return true
+		}
+		// The screen read stays inside the budget. One that the budget cut
+		// short says nothing about the screen, so it confirms nothing.
+		cctx, cancel := context.WithTimeout(ctx, end.Sub(e.Now()))
+		defer cancel()
+		return c.check(cctx, e.Ctl, companion) && cctx.Err() == nil
+	})
+	if found {
+		status = "idle"
+	}
+	return status, err, rest
+}
+
 // fileExists reports whether path exists.
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
@@ -247,12 +346,20 @@ func fileExists(path string) bool {
 // hasDialog reports whether the last dialogLines lines of screen, trailing
 // blank lines not counted, carry a codex dialog marker.
 func hasDialog(screen string) bool {
-	lines := strings.Split(strings.TrimRight(screen, " \t\r\n"), "\n")
-	if len(lines) > dialogLines {
-		lines = lines[len(lines)-dialogLines:]
-	}
-	tail := strings.ToLower(strings.Join(lines, "\n"))
+	tail := screenTail(screen)
 	for _, m := range codexDialogMarkers {
+		if strings.Contains(tail, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWorking reports whether the last dialogLines lines of screen carry codex's
+// working indicator.
+func hasWorking(screen string) bool {
+	tail := screenTail(screen)
+	for _, m := range codexWorkingMarkers {
 		if strings.Contains(tail, m) {
 			return true
 		}

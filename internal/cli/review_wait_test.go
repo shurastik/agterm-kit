@@ -930,3 +930,481 @@ func TestReviewWaitCodexSlowScreenReadsReachTheDeadline(t *testing.T) {
 		t.Fatal("no fix-up may be recorded")
 	}
 }
+
+// Codex reviewer idle confirmed by its screen: the status alone does not
+// count as the end of the turn.
+func TestReviewWaitCodexIdleMidTurnCompletesOnValidOutput(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	runningScreen(h)
+	n := 0
+	h.ctl.OnWait = func() {
+		n++
+		if n >= 3 {
+			writeOut(t, dir, 1, threeFindings)
+		}
+	}
+	if code := runWait(h, dir, "--timeout", "60"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != completedResult+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	noStatus(t, h)
+}
+
+func TestReviewWaitCodexIdleWithWorkingMarkerStaysRunning(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	h.ctl.TextOut = "Working (5s • esc to interrupt)\n"
+	if code := runWait(h, dir, "--timeout", "12"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"running","round":1}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if got := typed(h); len(got) != 0 {
+		t.Fatalf("typed = %q: no fix-up into a running turn", got)
+	}
+}
+
+func TestReviewWaitCodexIdleWithStillCleanScreenNeedsHuman(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	h.ctl.TextOut = "idle composer\n"
+	if code := runWait(h, dir, "--timeout", "60"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"needs-human","round":1,"reason":"no-output"}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if exists(filepath.Join(rundir.RoundDir(dir, 1), "result.json")) {
+		t.Fatal("no result.json for needs-human")
+	}
+	noStatus(t, h)
+}
+
+func TestReviewWaitCodexCompletedDecidesWithoutScreenRead(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	h.ctl.WaitStatus = "completed"
+	if code := runWait(h, dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"needs-human","round":1,"reason":"no-output"}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if got := textReads(h); got != 0 {
+		t.Fatalf("screen reads = %d: a completed status decides without a screen", got)
+	}
+}
+
+func TestReviewWaitCodexIdleWithUnreadableScreenNeedsHuman(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	h.ctl.TextErr = errors.New("boom")
+	if code := runWait(h, dir, "--timeout", "60"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"needs-human","round":1,"reason":"no-output"}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+}
+
+func TestReviewWaitClaudeIdleNeedsHumanWithoutScreenRead(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	if err := rundir.WriteJSON(dir, workerFile, reviewState{Worker: config.Worker{Harness: config.Claude}, Base: "main", Interactive: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.ctl.WaitStatus = "idle"
+	h.ctl.TextOut = "idle composer\n"
+	if code := runWait(h, dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"needs-human","round":1,"reason":"no-output"}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if got := textReads(h); got != 0 {
+		t.Fatalf("screen reads = %d: a claude reviewer's idle decides on the status", got)
+	}
+}
+
+func TestReviewWaitCodexIdleWithInvalidOutputGetsFixup(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	writeOut(t, dir, 1, `{"verdict":"maybe"}`)
+	rd := rundir.RoundDir(dir, 1)
+	fix := filepath.Join(rd, "fixup-1.md")
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{
+		{Status: "idle"},         // the turn ends with an invalid file
+		{Err: agterm.ErrTimeout}, // the confirmation wait, slice 1
+		{Err: agterm.ErrTimeout}, // the confirmation wait, slice 2
+		{Status: "idle"},         // typeWhenIdle: the turn is over
+		{Status: "active"},       // the fix-up turn starts
+	}
+	h.ctl.TextOut = "idle composer\n"
+	h.ctl.OnType = func(_, _ string) { writeOut(t, dir, 1, threeFindings) }
+	if code := runWait(h, dir, "--timeout", "60"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != completedResult+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if got := typed(h); !reflect.DeepEqual(got, []string{"Read " + fix + " and follow it.\r"}) {
+		t.Fatalf("typed = %q", got)
+	}
+	if !exists(fix + ".started") {
+		t.Fatal("the fix-up must be recorded as started")
+	}
+	noStatus(t, h)
+}
+
+func TestReviewWaitCodexIdleWithChangingScreenCompletesOnValidOutput(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	writeOut(t, dir, 1, `{"verdict":"maybe"}`)
+	pollSlice = 5 * time.Second
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	runningScreen(h)
+	n := 0
+	h.ctl.OnWait = func() {
+		n++
+		if n >= 3 {
+			writeOut(t, dir, 1, threeFindings)
+		}
+	}
+	if code := runWait(h, dir, "--timeout", "60"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != completedResult+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+	if got := typed(h); len(got) != 0 {
+		t.Fatalf("typed = %q: no fix-up into a running turn", got)
+	}
+	noStatus(t, h)
+}
+
+// A screen read that the deadline cuts short confirms nothing: running, not
+// a needs-human.
+func TestReviewWaitCodexIdleHungScreenReadGivesRunning(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	pollSlice = 600 * time.Millisecond
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	h.ctl.WaitErr = agterm.ErrTimeout
+	h.ctl.TextBlocks = true
+	if code := runWait(h, dir, "--timeout", "1"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err)
+	}
+	if h.out.String() != `{"status":"running","round":1}`+"\n" {
+		t.Fatalf("stdout = %q", h.out)
+	}
+}
+
+// Repeated review wait on an unchanged needs-human.
+
+const (
+	noOutput         = `{"status":"needs-human","round":1,"reason":"no-output"}` + "\n"
+	permissionPrompt = `{"status":"needs-human","round":1,"reason":"permission"}` + "\n"
+)
+
+// reviewNH runs the first wait of a review whose status is status, which has to
+// print want and record it, and prepares h for the repeated wait: 5 s slices
+// that all time out unless WaitSeq says otherwise.
+func reviewNH(t *testing.T, status, want string) (*tenv, string) {
+	t.Helper()
+	h := newHarness(t, true)
+	dir := idir(t)
+	h.ctl.WaitStatus = status
+	h.ctl.TextErr = errors.New("boom") // an idle counts at once
+	if status == "idle" {
+		h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}, {Err: agterm.ErrTimeout}}
+		pollSlice = 5 * time.Second
+	}
+	if code := runWait(h, dir); code != 0 || h.out.String() != want {
+		t.Fatalf("first wait: exit %d stdout %q stderr %q", code, h.out, h.err)
+	}
+	again(h)
+	pollSlice = 5 * time.Second
+	h.ctl.TextErr = nil
+	h.ctl.WaitStatus, h.ctl.WaitErr = "", agterm.ErrTimeout
+	return h, dir
+}
+
+// timeouts is n waits that time out, then the given answers.
+func timeouts(n int, then ...agtermtest.WaitResult) []agtermtest.WaitResult {
+	return append(repeatWait(agtermtest.WaitResult{Err: agterm.ErrTimeout}, n), then...)
+}
+
+func rewait(t *testing.T, h *tenv, dir, want string, args ...string) {
+	t.Helper()
+	if code := runWait(h, append([]string{dir}, args...)...); code != 0 || h.out.String() != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, h.out, h.err, want)
+	}
+}
+
+func TestReviewNeedsHumanIsRecorded(t *testing.T) {
+	for _, c := range []struct{ status, want, reason string }{
+		{"completed", noOutput, "no-output"},
+		{"idle", noOutput, "no-output"},
+		{"blocked", permissionPrompt, "permission"},
+	} {
+		t.Run(c.status, func(t *testing.T) {
+			_, dir := reviewNH(t, c.status, c.want)
+			want := fmt.Sprintf(`{"reason":%q,"status":%q}`, c.reason, c.status)
+			got := strings.Join(strings.Fields(readFile(t, filepath.Join(rundir.RoundDir(dir, 1), "needs-human.json"))), "")
+			if got != want {
+				t.Fatalf("needs-human.json = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestReviewWaitOtherOutcomesAreNotRecorded(t *testing.T) {
+	h := newHarness(t, true)
+	dir := idir(t)
+	h.ctl.WaitErr = agterm.ErrTimeout
+	rewait(t, h, dir, `{"status":"running","round":1}`+"\n")
+	if _, have := readNH(t, dir, 1); have {
+		t.Fatal("a running outcome wrote needs-human.json")
+	}
+}
+
+func TestReviewRepeatedWaitOnAnUnansweredQuestionLastsTheTimeout(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	h.ctl.WaitSeq = timeouts(12, agtermtest.WaitResult{Status: "completed"})
+	rewait(t, h, dir, noOutput, "--timeout", "60")
+	calls := waitCalls(h)
+	if len(calls) != 13 {
+		t.Fatalf("waits = %v, want 12 slices and one decision", calls)
+	}
+	for _, c := range calls[:12] {
+		if c != "active,blocked 5s" {
+			t.Fatalf("waits = %v", calls)
+		}
+	}
+}
+
+// The user visited the companion (idle): the decision after the timeout still
+// needs the screen, so it gets the time to read it twice.
+func TestReviewRepeatedWaitOnACodexIdleDecidesAfterTheTimeout(t *testing.T) {
+	cases := map[string]struct {
+		screen func(h *tenv)
+		want   string
+	}{
+		"still screen":    {func(h *tenv) { h.ctl.TextOut = "idle composer\n" }, noOutput},
+		"changing screen": {runningScreen, `{"status":"running","round":1}` + "\n"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, dir := reviewNH(t, "idle", noOutput)
+			c.screen(h)
+			h.ctl.WaitSeq = timeouts(12, agtermtest.WaitResult{Status: "idle"})
+			rewait(t, h, dir, c.want, "--timeout", "60")
+			if n := len(waitCalls(h)); n < 14 {
+				t.Fatalf("waits = %v", waitCalls(h))
+			}
+		})
+	}
+}
+
+func TestReviewRepeatedWaitFollowsAResumedReviewer(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	h.ctl.WaitSeq = timeouts(1, agtermtest.WaitResult{Status: "active"})
+	n := 0
+	h.ctl.OnWait = func() {
+		if n++; n == 4 {
+			writeOut(t, dir, 1, threeFindings)
+		}
+	}
+	rewait(t, h, dir, completedResult+"\n")
+	if n != 4 {
+		t.Fatalf("waits = %v", waitCalls(h))
+	}
+}
+
+// A resumed reviewer ends the recorded situation: a question it asks later is
+// news, not the one already reported.
+func TestReviewWaitAfterAResumedTurnReportsANewQuestionAtOnce(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "active"}}
+	rewait(t, h, dir, `{"status":"running","round":1}`+"\n", "--timeout", "10")
+	again(h)
+	h.ctl.WaitStatus, h.ctl.WaitErr = "completed", nil
+	rewait(t, h, dir, noOutput)
+	if got := waitCalls(h); len(got) != 1 {
+		t.Fatalf("waits = %v", got)
+	}
+}
+
+func TestReviewRepeatedWaitWithOutputOnDiskCompletesAtOnce(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	writeOut(t, dir, 1, threeFindings)
+	rewait(t, h, dir, completedResult+"\n")
+	if got := waitCalls(h); len(got) != 0 {
+		t.Fatalf("waits = %v", got)
+	}
+}
+
+func TestReviewRepeatedWaitOutputAppearsWhileHolding(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	n := 0
+	h.ctl.OnWait = func() {
+		if n++; n == 3 {
+			writeOut(t, dir, 1, threeFindings)
+		}
+	}
+	rewait(t, h, dir, completedResult+"\n")
+	if n != 3 {
+		t.Fatalf("waits = %v", waitCalls(h))
+	}
+}
+
+func TestReviewRepeatedWaitOnANewPromptIsPermissionAtOnce(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	h.ctl.WaitSeq = timeouts(1, agtermtest.WaitResult{Status: "blocked"})
+	rewait(t, h, dir, permissionPrompt)
+	if got := waitCalls(h); len(got) != 2 {
+		t.Fatalf("waits = %v", got)
+	}
+	if rec, _ := readNH(t, dir, 1); rec.Reason != "permission" || rec.Status != "blocked" {
+		t.Fatalf("record = %+v: the new prompt is the last printed outcome", rec)
+	}
+}
+
+func TestReviewRepeatedWaitOnAnOpenPromptWaitsUntilItIsAnswered(t *testing.T) {
+	h, dir := reviewNH(t, "blocked", permissionPrompt)
+	h.ctl.WaitSeq = timeouts(2, agtermtest.WaitResult{Status: "active"})
+	n := 0
+	h.ctl.OnWait = func() {
+		if n++; n == 4 {
+			writeOut(t, dir, 1, threeFindings)
+		}
+	}
+	rewait(t, h, dir, completedResult+"\n")
+	if got := waitCalls(h)[0]; got != "active,completed,idle 5s" {
+		t.Fatalf("waits = %v", waitCalls(h))
+	}
+}
+
+func TestReviewRepeatedWaitCompanionGone(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	h.ctl.WaitErr = agterm.ErrGone
+	rewait(t, h, dir, `{"status":"cancelled","round":1}`+"\n")
+}
+
+// An active that was already there when the record was written is no news.
+func TestReviewRepeatedWaitIgnoresALaggingActive(t *testing.T) {
+	h, dir := reviewNH(t, "completed", noOutput)
+	if err := rundir.WriteJSON(rundir.RoundDir(dir, 1), "needs-human.json", map[string]string{"reason": "no-output", "status": "active"}); err != nil {
+		t.Fatal(err)
+	}
+	rewait(t, h, dir, `{"status":"running","round":1}`+"\n", "--timeout", "10")
+	for _, c := range waitCalls(h) {
+		if strings.HasPrefix(c, "active") {
+			t.Fatalf("waits = %v", waitCalls(h))
+		}
+	}
+}
+
+func TestReviewWaitWithoutARecordOfTheRoundDecidesAtOnce(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string){
+		"no record": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(rundir.RoundDir(dir, 1), "needs-human.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"record of round 1, now round 2": func(t *testing.T, dir string) {
+			if _, err := rundir.MakeRound(dir, 2); err != nil {
+				t.Fatal(err)
+			}
+			if err := rundir.SetRound(dir, 2); err != nil {
+				t.Fatal(err)
+			}
+			markStarted(dir, 2)
+		},
+	}
+	for name, prep := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, dir := reviewNH(t, "completed", noOutput)
+			prep(t, dir)
+			h.ctl.WaitStatus, h.ctl.WaitErr = "completed", nil
+			if code := runWait(h, dir); code != 0 || !strings.Contains(h.out.String(), `"reason":"no-output"`) {
+				t.Fatalf("exit %d stdout %q", code, h.out)
+			}
+			if got := waitCalls(h); len(got) != 1 || !strings.HasPrefix(got[0], "completed,blocked,idle") {
+				t.Fatalf("waits = %v", got)
+			}
+		})
+	}
+}
+
+// The reviewer finished and its companion was closed within one Wait of the
+// hold: the output file decides first, as in the normal wait.
+func TestReviewRepeatedWaitGoneWithOutputOnDisk(t *testing.T) {
+	cases := map[string]struct{ output, want string }{
+		"valid":   {threeFindings, completedResult + "\n"},
+		"invalid": {`{"verdict":"maybe"}`, `{"status":"cancelled","round":1}` + "\n"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, dir := reviewNH(t, "completed", noOutput)
+			h.ctl.WaitErr = agterm.ErrGone
+			h.ctl.OnWait = func() { writeOut(t, dir, 1, c.output) }
+			rewait(t, h, dir, c.want)
+			if got := typed(h); len(got) != 0 {
+				t.Fatalf("typed = %q: no fix-up into a closed companion", got)
+			}
+			rd := rundir.RoundDir(dir, 1)
+			if name == "valid" {
+				assertResult(t, rd, "completed", 3)
+			} else if exists(filepath.Join(rd, "result.json")) || exists(filepath.Join(rd, "fixup-1.md")) {
+				t.Fatal("nothing may be recorded for a cancelled round")
+			}
+		})
+	}
+}
+
+// The companion goes with next to nothing left of the timeout: the decision
+// after the hold is still the one of a closed companion, not running.
+func TestReviewRepeatedWaitGoneAtTheEndOfTheBudget(t *testing.T) {
+	for name, c := range map[string]struct{ output, want string }{
+		"valid":   {threeFindings, completedResult + "\n"},
+		"invalid": {`{"verdict":"maybe"}`, `{"status":"cancelled","round":1}` + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := reviewNH(t, "completed", noOutput)
+			clock := withClock(h)
+			clock.texts = []time.Duration{200 * time.Millisecond}
+			pollSlice = 4900 * time.Millisecond
+			h.ctl.WaitSeq = timeouts(1) // 100 ms are left
+			h.ctl.WaitErr = agterm.ErrGone
+			n := 0
+			h.ctl.OnWait = func() {
+				if n++; n == 2 {
+					writeOut(t, dir, 1, c.output)
+				}
+			}
+			rewait(t, h, dir, c.want, "--timeout", "5")
+			if got := typed(h); len(got) != 0 {
+				t.Fatalf("typed = %q", got)
+			}
+		})
+	}
+}

@@ -191,11 +191,18 @@ companion: a question, a permission prompt (`reason` `permission`), a turn that 
 report or findings file (`no-report` / `no-output`), an invalid report (`invalid-report`), an API
 error (`api-error`) or a pi applier that looped in a round that already holds a fresh marker
 (`compaction-loop` or `generation-loop`, see the pi applier below): the fresh session did not help
-either. Wait again once it is done: `agk apply wait`
-records the `needs-human` it printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
-situation blocks until something changes (the prompt is answered, the applier starts a new turn, the
-report is written, the companion is closed) or the timeout passes, then decides as usual; a new
-permission prompt is reported at once.
+either. Wait again once it is done: `agk apply wait` and `agk review wait`
+record the `needs-human` they printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
+situation blocks until something changes (the prompt is answered, the worker starts working again, the
+report or findings file is written, the companion is closed) or the timeout passes, then decides as
+usual; a new permission prompt is reported at once.
+
+A codex worker's agent status can drop to `idle` for a while in the middle of its turn. With no report
+or valid findings file yet, both waits therefore confirm a codex `idle` on the companion's screen: the
+turn is over only when two reads 5 seconds apart are identical and show neither a codex dialog nor the
+working indicator (`esc to interrupt`). Until then the wait goes on. A screen that cannot be read
+counts as confirmed. A repeated wait whose timeout passed on a codex `idle` may take about 10 seconds
+more for this check.
 
 A claude applier often starts long work (a test suite, an eval run) as a background shell and ends
 its turn, then resumes by itself when the work finishes. `agk apply wait` does not read that as a
@@ -204,7 +211,8 @@ tasks or scheduled wakeups in flight, and while they are, the wait goes on until
 When the timeout passes during such a pause it prints `{"status":"running","round":1,"reason":"background","background":2}`,
 where `background` counts the tasks and wakeups in flight; wait again. A turn that ended with nothing
 in flight and no report is still `needs-human` / `no-report`. Codex appliers and runs started by an
-older agk have no such hooks and keep deciding from the agent status alone.
+older agk have no such hooks and decide from the agent status (for codex, with an `idle` confirmed by
+the screen as above).
 
 A claude applier whose turn ends on an API error (the model endpoint is down, "There's an issue
 with the selected model") is retried by `agk apply wait`: the hook records the failure in `turn.json`,

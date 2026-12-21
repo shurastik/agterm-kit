@@ -34,8 +34,11 @@ Never do these; the main session or the user does them:
 
 ## The round report
 
-Every prompt names a report file. Write it as your very last action of the round, after the gates
-pass, and only once. It is a JSON object:
+Every prompt names a report file. It is always `report.json` in the directory of the round prompt
+that the latest kickoff line named (`Read <run>/rounds/<k>/prompt.md and follow it.`):
+`<run>/rounds/<k>/prompt.md` gives `<run>/rounds/<k>/report.json`, never another file name, extension
+or round number. Write it as your very last action of the round, after the gates pass, and only once.
+It is a JSON object:
 
 ```json
 {"status": "done", "progress": "5/7", "summary": "what you did, gates you ran and their result"}

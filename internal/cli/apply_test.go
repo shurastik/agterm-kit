@@ -1199,3 +1199,145 @@ func TestApplySendClaudeKeepsStatusRule(t *testing.T) {
 		t.Fatalf("typed %q, %d screen reads: a claude applier keeps the status rule", types(h), textReads(h))
 	}
 }
+
+// idleApply makes a run of the given harness, without turn hooks, whose status
+// reads idle once and then only times out in 5 s slices.
+func idleApply(t *testing.T, harnessName string) (*tenv, string) {
+	t.Helper()
+	h := newHarness(t, true)
+	dir := startedApply(t, h, 1)
+	if harnessName == config.Pi {
+		dir = startedPiApply(t, h, 1)
+	}
+	withHarness(t, dir, harnessName)
+	setTurnHooks(t, dir, false)
+	stuckSlices(h)
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "idle"}}
+	return h, dir
+}
+
+const noReport = `{"status":"needs-human","round":1,"reason":"no-report"}`
+
+func TestApplyWaitCodexIdleMidTurnWaitsForTheReport(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	runningScreen(h)
+	n := 0
+	h.ctl.OnWait = func() {
+		if n++; n == 5 {
+			writeReport(t, dir, 1, doneReport)
+		}
+	}
+	if got := waitOut(t, h, dir, "--timeout", "60"); !strings.Contains(got, `"status":"done"`) {
+		t.Fatalf("stdout = %s", got)
+	}
+}
+
+// Every idle that turns active again sends the wait back to the turn's end.
+func TestApplyWaitCodexIdleThenActiveWaitsOn(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	h.ctl.TextOut = "idle composer\n"
+	h.ctl.WaitSeq = []agtermtest.WaitResult{
+		{Status: "idle"}, {Err: agterm.ErrTimeout}, {Status: "active"},
+		{Status: "idle"}, {Status: "active"},
+		{Status: "completed"},
+	}
+	if got := waitOut(t, h, dir); got != noReport {
+		t.Fatalf("stdout = %s", got)
+	}
+	turnOver, change := "completed,blocked,idle 5s", "active,completed,blocked 5s"
+	if want := []string{turnOver, change, change, turnOver, change, turnOver}; !eqStrings(waitCalls(h), want) {
+		t.Fatalf("waits = %v, want %v", waitCalls(h), want)
+	}
+}
+
+func TestApplyWaitCodexIdleConfirmed(t *testing.T) {
+	cases := map[string]struct {
+		screen func(h *tenv)
+		waits  int
+	}{
+		"still clean screen": {func(h *tenv) { h.ctl.TextOut = "idle composer\n" }, 3},
+		"unreadable screen":  {func(h *tenv) { h.ctl.TextErr = errors.New("boom") }, 2},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, dir := idleApply(t, config.Codex)
+			c.screen(h)
+			if got := waitOut(t, h, dir); got != noReport {
+				t.Fatalf("stdout = %s", got)
+			}
+			if got := waitCalls(h); len(got) != c.waits {
+				t.Fatalf("waits = %v, want %d", got, c.waits)
+			}
+			if rec, have := readNH(t, dir, 1); !have || rec.Status != "idle" {
+				t.Fatalf("record = %+v (%v)", rec, have)
+			}
+		})
+	}
+}
+
+func TestApplyWaitCodexUnconfirmedIdleGivesRunning(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	h.ctl.TextOut = "Working (5s • esc to interrupt)\n"
+	if got := waitOut(t, h, dir, "--timeout", "30"); got != `{"status":"running","round":1}` {
+		t.Fatalf("stdout = %s", got)
+	}
+}
+
+// Waits that succeed spend the timeout too: a status that keeps flipping
+// between idle and active does not stretch it.
+func TestApplyWaitCodexFlippingStatusEndsAtTheTimeout(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	c := withClock(h)
+	for range 100 {
+		h.ctl.WaitSeq = append(h.ctl.WaitSeq, agtermtest.WaitResult{Status: "active"}, agtermtest.WaitResult{Status: "idle"})
+		c.waits = append(c.waits, 4*time.Second, 4*time.Second)
+	}
+	if got := waitOut(t, h, dir, "--timeout", "60"); got != `{"status":"running","round":1}` {
+		t.Fatalf("stdout = %s", got)
+	}
+	if n := len(waitCalls(h)); n > 16 {
+		t.Fatalf("%d waits of 4 s in a 60 s wait", n)
+	}
+}
+
+func TestApplyWaitIdleOfOtherHarnessesReadsNoScreen(t *testing.T) {
+	for _, name := range []string{config.Claude, config.Pi} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := idleApply(t, name)
+			runningScreen(h)
+			if got := waitOut(t, h, dir); got != noReport {
+				t.Fatalf("stdout = %s", got)
+			}
+			if textReads(h) != 0 || len(waitCalls(h)) != 1 {
+				t.Fatalf("%d screen reads, waits %v", textReads(h), waitCalls(h))
+			}
+		})
+	}
+}
+
+func TestApplyWaitCodexCompletedReadsNoScreen(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	runningScreen(h)
+	h.ctl.WaitSeq = []agtermtest.WaitResult{{Status: "completed"}}
+	if got := waitOut(t, h, dir); got != noReport || textReads(h) != 0 {
+		t.Fatalf("stdout = %s, %d screen reads", got, textReads(h))
+	}
+}
+
+// The repeated wait decides again after its timeout, with time left to confirm
+// the idle on the screen.
+func TestApplyRepeatedWaitOnACodexIdleDecidesAfterTheTimeout(t *testing.T) {
+	h, dir := idleApply(t, config.Codex)
+	h.ctl.TextOut = "idle composer\n"
+	if got := waitOut(t, h, dir); got != noReport {
+		t.Fatalf("first wait = %s", got)
+	}
+	again(h)
+	h.ctl.WaitSeq = timeouts(12, agtermtest.WaitResult{Status: "idle"})
+	if got := waitOut(t, h, dir, "--timeout", "60"); got != noReport {
+		t.Fatalf("second wait = %s", got)
+	}
+	if got := waitCalls(h); len(got) != 15 || got[0] != "active,blocked 5s" {
+		t.Fatalf("waits = %v", got)
+	}
+}

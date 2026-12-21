@@ -46,6 +46,7 @@ out="$(agk review start --change add-widget)"
 dir="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dir"])')"
 [ -d "$dir" ] || fail "start: no run dir in $out"
 printf '%s' "$out" | grep -q '"companion"' || fail "start: no companion in $out"
+grep -q '"change":"add-widget"' "$dir/worker.json" || fail "plan run worker.json holds no change: $(cat "$dir/worker.json")"
 
 w1="$(agk review wait "$dir")"
 printf '%s' "$w1" | grep -q '"status":"completed"' || fail "wait 1: $w1"
@@ -131,6 +132,7 @@ if (cd "$ws/c" && PATH="$f2/bin:$PATH" bash "$f2/scaffold-archive.sh" --run nope
 out="$(a agk review start --base main)" || fail "review start --base"
 d1="$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dir"])')"
 [ "$(cat "$d1/base")" = main ] || fail "start --base: no base file in $d1"
+grep -q '"change"' "$d1/worker.json" && fail "diff run worker.json must record no change: $(cat "$d1/worker.json")"
 [ -s "$d1/rounds/1/fingerprint" ] || fail "start --base: no fingerprint"
 printf '%s' "$out" | grep -q '"started":true' || fail "start --base output: $out"
 if a agk review start --base main --change add-widget 2>/dev/null; then fail "--base with --change accepted"; fi
@@ -533,6 +535,36 @@ awd="$(printf '%s' "$aws" | jget dir)"
 (cd "$wtp" && a bash .eval/verify.sh add-widget >/dev/null) || fail "verify.sh in the worktree"
 grep -q "^  cwd: .*/aw/.eval/worktree\$" agk-calls.log && grep -qx 'verify add-widget' agk-calls.log && [ ! -e "$wtp/agk-calls.log" ] || fail "worktree calls were not logged in the main workspace"
 (cd "$wtp" && a agk review start --base main >/dev/null) || fail "review start --base in the worktree"
+CASE=selftest-diff
+cd "$ws"
+
+# apply start in worktree mode of an already committed change: no plan commit
+stage "$ws/awc" --change --pending-worktree
+cd "$ws/awc"
+oc selftest-wtc; touch .eval/outcomes/selftest-wtc/worktree
+CASE=selftest-wtc
+head0="$(git rev-parse HEAD)"
+aws="$(a agk apply start add-widget)" || fail "apply start of an already committed change"
+[ "$(git rev-parse HEAD)" = "$head0" ] || fail "apply start made a plan commit for an already committed change"
+grep -qE '^  plan commit: none$' agk-calls.log || fail "plan commit: none not logged:
+$(cat agk-calls.log)"
+CASE=selftest-diff
+cd "$ws"
+
+# apply start reuses a linked worktree: no pull, no commit, prints the path
+stage "$ws/wl" --change --worktree
+cd "$ws/wl"
+oc selftest-wl; touch .eval/outcomes/selftest-wl/worktree
+CASE=selftest-wl
+echo "<!-- uncommitted -->" >> openspec/changes/add-widget/tasks.md
+head0="$(git -C "$ws/wl.main" rev-parse main)"
+aws="$(a agk apply start add-widget)" || fail "apply start reusing a linked worktree"
+wtp="$(printf '%s' "$aws" | python3 -c 'import json,sys; print(json.load(sys.stdin)["worktree"])')"
+[ "$wtp" = "$ws/wl" ] || fail "apply start reuse: worktree path: $aws"
+[ "$(git -C "$ws/wl.main" rev-parse main)" = "$head0" ] || fail "apply start reuse made a commit on the base"
+git status --porcelain -- openspec/changes/add-widget | grep -q . || fail "apply start reuse committed the dirty files"
+grep -qE '^  plan commit: none \(worktree reused\)$' agk-calls.log || fail "plan commit: none (worktree reused) not logged:
+$(cat agk-calls.log)"
 CASE=selftest-diff
 cd "$ws"
 

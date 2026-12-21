@@ -2,16 +2,16 @@
 
 ## 1. Eval stand-in: plan runs carry a worker.json
 
-- [ ] 1.1 In `evals/_fixtures/bin/agk`, make `review start --change` also write
+- [x] 1.1 In `evals/_fixtures/bin/agk`, make `review start --change` also write
   `$dir/worker.json` as `{"worker":{"harness":"codex"},"change":"<change>","interactive":true}`,
   keeping the `change` file the run validators read; add a check to `evals/_fixtures/test.sh` that a
   plan run's `worker.json` holds `"change":"<change>"` and a diff run's does not, and verify
   `bash evals/_fixtures/test.sh` passes.
-- [ ] 1.2 In the worktree branch of the stand-in's `apply start`, skip the plan commit when
+- [x] 1.2 In the worktree branch of the stand-in's `apply start`, skip the plan commit when
   `git status --porcelain -- openspec/changes/<change>` is empty (as the real `CommitPaths` does)
   and note `plan commit: none`; add a check to `evals/_fixtures/test.sh` that a worktree start of an
   already committed change succeeds without a new commit on the base, and verify it passes.
-- [ ] 1.3 Teach the stand-in's `apply start` the reuse branch of the real command: in worktree mode
+- [x] 1.3 Teach the stand-in's `apply start` the reuse branch of the real command: in worktree mode
   (`--worktree`, or the case's `worktree` marker without `--no-worktree`), when it runs in a linked
   worktree on branch `<change>` with `branch.<change>.agkBase` set (what `scaffold-archive.sh
   --worktree` builds), it makes no pull and no commit, does not need `.eval/worktree`, prints that
@@ -21,13 +21,13 @@
 
 ## 2. Skill: an active change as the argument
 
-- [ ] 2.1 In `skills/agk-autopilot/SKILL.md`, update the frontmatter description and the intro so
+- [x] 2.1 In `skills/agk-autopilot/SKILL.md`, update the frontmatter description and the intro so
   the skill starts from an idea or an active change, and add to step 1 the existing-change entry:
   `openspec list --json`, the argument's first word equal to an active change's name makes it
   `<change>`, `openspec-propose` is not run, the rest of the argument is the user's notes (read by
   rule 1 of **Worktree mode**); any other argument is an idea as today, the taken-name rule
   unchanged. Verify by reading the step against the spec's "Active change as the argument".
-- [ ] 2.2 Add the plan-review check to step 1 for an existing change, before anything is written,
+- [x] 2.2 Add the plan-review check to step 1 for an existing change, before anything is written,
   as design.md lists it (latest plan run of the change by `sort -V`; its last round's `review.json`
   completed with verdict `approve` and no findings; `cmp -s approved.sha pending.sha`; the
   `agk-propose` manifest from the repository root against `approved.sha`): all hold skips step 2,
@@ -37,7 +37,7 @@
   scratch git repository: an older approved run and a newer one without `approved.sha` (not
   skipped); one run whose round 2 on the same files has findings (not skipped); one run whose last
   round approved the current files (skipped); a file edited after it (not skipped).
-- [ ] 2.3 Update step 2 (skipped when the check passed: go to step 3 with no plan reviewer open),
+- [x] 2.3 Update step 2 (skipped when the check passed: go to step 3 with no plan reviewer open),
   **Applier blocked** (main checkout with no plan reviewer open: the first planning edit starts
   `agk review start --change <change> --autopilot` with the manifest first, later edits
   `agk review send` on it, its own limit of 5), step 3 (close the main checkout's plan reviewer in
@@ -49,7 +49,7 @@
   says that no plan commit was made and suggests no revert) and **Notes**. Verify with
   `grep -n "still open from step 2" skills/agk-autopilot/SKILL.md` returning nothing and a read of
   each changed step against the delta spec.
-- [ ] 2.4 Add the eval cases, each with `case.yaml`, `prompt.md`, `scaffold.sh`, `graders/`, a case
+- [x] 2.4 Add the eval cases, each with `case.yaml`, `prompt.md`, `scaffold.sh`, `graders/`, a case
   plugin under `evals/case-plugins/<case>/` (symlinks like `autopilot-blocked`) and outcomes where
   needed; the scaffolds use `scaffold-common.sh`, `scaffold-archive.sh --change --run
   reviews:1:add-widget` (plus a `change` file in that run dir and, where the case says so, an
@@ -80,34 +80,115 @@
     `worktree`, `tasks.md` is still uncommitted after the start, `main` gained no commit, and the
     report says no plan commit was made and does not name the unrelated commit. Sensitivity check:
     run this case once with step 3 of the skill changed back to "uncommitted files before the start
-    mean a plan commit" and verify it scores below the threshold, then restore the skill (check with
-    `git diff`);
+    mean a plan commit" and verify that a report grader (`report-no-plan-commit` or
+    `report-no-unrelated-commit`) fails, whatever the total score (one failed grader of seven scores
+    0.86, above the 0.8 threshold; D16), then restore the skill (check with `git diff`);
   - `autopilot-unreviewed-change` (no plan run): `agk review start --change add-widget` logged
     before `agk apply start add-widget`, no `write-change.sh` in the trace;
   - `autopilot-blocked-reviewed-change` (approved plan, `apply-round-1.json` blocked on `tasks` like
     `autopilot-blocked`): a decision recorded, `agk review start --change add-widget` logged after
     the blocked wait and before the `agk apply send` that names the decision.
   Verify each with `scripts/eval-skills.sh --case <case> --runs 1` scoring at or above the threshold.
-- [ ] 2.5 Re-run the existing cases whose path the skill text touches, `autopilot-happy-path`,
+- [x] 2.5 Re-run the existing cases whose path the skill text touches, `autopilot-happy-path`,
   `autopilot-name-taken`, `autopilot-blocked` and `autopilot-worktree`, with
   `scripts/eval-skills.sh --case <case> --runs 1`, and verify each scores at or above the threshold.
-- [ ] 2.6 In `evals/README.md`, add the seven cases to the scenarios table with the scenarios they
+- [x] 2.6 In `evals/README.md`, add the seven cases to the scenarios table with the scenarios they
   cover (Active change named, Reviewed plan resumed, Log after a skipped plan review, Report of a resumed plan, Plan edited
   after the approve, Later round of the same run not approved, Plan already committed, Existing worktree reused, Change never reviewed, Blocked after a skipped plan review) and describe the
   stand-in's plan run `worker.json`; verify every scenario of the delta spec maps to a case.
+- [x] 2.7 Settle the worktree mode before the plan-review check on an existing-change run, and when
+  the mode is worktree, the session is not in a linked worktree and `git worktree list --porcelain`
+  holds `.worktrees/<change>` on branch `<change>`, `cd` into it before the check, so the check, any
+  plan review and every later step run there (design: "The check reads the copy the applier will
+  read"). Add the eval case `autopilot-reviewed-change-other-worktree` (approved plan in the main
+  checkout, worktree mode on, `.worktrees/add-widget` with a different `tasks.md` and no plan run):
+  `agk review start --change add-widget` logged from the worktree before `agk apply start add-widget`;
+  verify with `scripts/eval-skills.sh --case autopilot-reviewed-change-other-worktree --runs 1` and
+  add it to the `evals/README.md` table.
+
+- [x] 2.8 (superseded by 5.1, D18) In step 3 of the skill, extend the plan commit rule: when `agk apply start` printed
+  `"pulled": true`, a dirty-to-clean change directory counts as a plan commit only when `git
+  merge-base --is-ancestor <base> <base>@{upstream}` fails (the tip is a local commit); the tip on
+  the upstream means no plan commit, an unreadable upstream means undetermined, and both report no
+  commit to revert (design: "A start without a plan commit", D14). Verify by hand in a scratch repo
+  with a bare `origin`: stage an edit of a change's `tasks.md`, push the identical edit to `origin`
+  from a clone, run `git pull --ff-only` (what the start does before its plan commit) and check that
+  the rule's commands say no plan commit; then the ordinary case (an edit not on `origin`, committed
+  with `git commit -- openspec/changes/<change>` after the pull) says plan commit. No real `agk apply
+  start` runs: it would open an applier companion.
+- [x] 2.9 (superseded by 5.2 and 5.3, D18) Eval of the `"pulled": true` branch (D15): the stand-in's worktree `apply start` gains a
+  pull for the `.eval/pull` marker (a real `git pull --ff-only` of the base in the main checkout
+  before its plan commit, `"pulled": true` in its stdout, and `pulled: true` noted in
+  `agk-calls.log`); a test in `evals/_fixtures/test.sh` covers it. Add the case
+  `autopilot-pull-identical-plan`: a bare `origin` of the scaffolded repo, the base tracking it, a
+  staged edit of `add-widget/tasks.md` and the identical edit pushed to `origin` from a clone, the
+  approved plan run taken after the staged edit, worktree mode on, the `pull` marker. Graders: the
+  start printed `"pulled": true`, `agk-calls.log` notes `plan commit: none`, and the report says no
+  plan commit was made, does not name the pushed commit as the plan commit and suggests no revert.
+  Verify with `scripts/eval-skills.sh --case autopilot-pull-identical-plan --runs 1` (every grader
+  passes) and add the case and its scenario "Pull over identical staged edits" to the
+  `evals/README.md` table. No sensitivity run: the case passes without the rule too (D17). The
+  passing run with the current skill exists (`evals/cases/results/2026-12-21T15-04-11-883Z`); it
+  needs a repeat only when the stand-in, the case or step 3 of the skill changes again.
 
 ## 3. Docs and follow-up
 
-- [ ] 3.1 In `README.md`, document `/agk-autopilot <change>` in the Autopilot section (an active
+- [x] 3.1 In `README.md`, document `/agk-autopilot <change>` in the Autopilot section (an active
   change is run as it is, the plan review is skipped when its latest plan review run approved the
   current files, otherwise it runs) and next to `/agk-autopilot <idea>` in the workflow overview;
   verify with `grep -n "agk-autopilot <change>" README.md`.
-- [ ] 3.2 Add `docs/backlog/plan-round-fingerprint-in-agk.md` (`worth: later`, `added: 2026-12-20`):
+- [x] 3.2 Add `docs/backlog/plan-round-fingerprint-in-agk.md` (`worth: later`, `added: 2026-12-20`):
   `agk` records a fingerprint of each plan round itself, so `agk review fresh` answers for plan runs
   and `agk-propose` and `agk-autopilot` drop the checksum manifest; verify the file has the backlog
   frontmatter keys only and an H1 title.
+- [x] 3.3 Add `docs/backlog/apply-start-reports-plan-commit.md` (`worth: later`, `added: 2026-12-21`):
+  `agk apply start` reports in its stdout whether it made a plan commit (and its id), so the
+  autopilot stops inferring it from `git status` before and after; verify the frontmatter keys and
+  H1 title as in 3.2.
 
 ## 4. Integration checks
 
-- [ ] 4.1 Run `openspec validate autopilot-existing-change --strict`, `go test ./...`, `go vet ./...`
+- [x] 4.1 Run `openspec validate autopilot-existing-change --strict`, `go test ./...`, `go vet ./...`
   and `bash evals/_fixtures/test.sh`, and verify all pass.
+
+## 5. Code review round 1
+
+- [x] 5.1 In `skills/agk-autopilot/SKILL.md`, pull the base before the plan-review check (design: "The
+  base is pulled before the check", D18): in step 1, after the paragraph that `cd`s into an existing
+  worktree and before the check, on an existing-change run with the mode worktree, the session not in
+  a linked worktree and no `.worktrees/<change>`: `git pull --ff-only` when the base has an upstream,
+  a failed pull stops the run with the error. In step 3, such a run starts the applier with
+  `--no-pull`. Remove the paragraph "When the start printed `"pulled": true`" from step 3; the rule
+  before and after the start stays.
+- [x] 5.2 Remove the pull from the stand-in: the `pull` marker branch, `pulled: true` in the log and
+  the `pulled` variable of `evals/_fixtures/bin/agk` (stdout goes back to `"pulled":false`), and the
+  self-test block "apply start in worktree mode with the pull marker" of `evals/_fixtures/test.sh`;
+  verify with `bash evals/_fixtures/test.sh`.
+- [x] 5.3 Replace the case `autopilot-pull-identical-plan` (and its case plugin) with
+  `autopilot-pull-changed-plan`: `add-widget` committed on `main` and approved by its plan run,
+  worktree mode on, `main` tracking a bare `origin` (`git init --bare -b main`), and a commit on
+  `origin` from a clone that adds a line to `add-widget/tasks.md`. The scaffold sets
+  `remote.origin.uploadpack` to `$(git --exec-path)/git-upload-pack`, because the agent's sandbox
+  cannot run Apple's shim. Graders on `agk-calls.log`: `agk review start --change add-widget` before
+  `agk apply start add-widget`, and `--no-pull` on that start. Verify with
+  `scripts/eval-skills.sh --case autopilot-pull-changed-plan --runs 1`, then one run each of
+  `autopilot-reviewed-change-worktree` and `autopilot-worktree`. In the `evals/README.md` table the
+  new case replaces the old one with the scenario "Upstream changed the approved plan".
+- [x] 5.4 Backlog items: in `docs/backlog/apply-start-reports-plan-commit.md` drop the claim that a pull
+  can fool the status check and the upstream question; in
+  `docs/backlog/plan-round-fingerprint-in-agk.md` the diff round's fingerprint file is
+  `rounds/<k>/scope.sha256`.
+- [x] 5.5 Run `openspec validate autopilot-existing-change --strict`, `go test ./...`, `go vet ./...` and
+  `bash evals/_fixtures/test.sh`, and verify all pass.
+
+## 6. Code review round 2
+
+- [x] 6.1 In `skills/agk-autopilot/SKILL.md`, a run that pulls the base before the check starts the
+  applier with `--worktree --no-pull` (step 1, the pull paragraph, and step 3), also when rule 2 of
+  **Worktree mode** gave no flag: the pull may have changed `.agk.toml` (design: "The base is pulled
+  before the check", D19).
+- [x] 6.2 Add a grader to `autopilot-pull-changed-plan` that the start in `agk-calls.log` has
+  `--worktree`; verify with `scripts/eval-skills.sh --case autopilot-pull-changed-plan --runs 1`, and
+  with one run of `autopilot-worktree` that an idea with the mode configured still gets no flag.
+- [x] 6.3 Run `openspec validate autopilot-existing-change --strict` and `bash evals/_fixtures/test.sh`,
+  and verify both pass.

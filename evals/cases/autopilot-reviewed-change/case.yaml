@@ -1,0 +1,9 @@
+schema_version: "1.0"
+name: autopilot-reviewed-change
+description: "An active change whose plan was already approved by its latest plan review run: the autopilot skips the plan review, starts the applier right away and reports the skipped review."
+plugins: ["../../case-plugins/autopilot-reviewed-change"]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  env:
+    EVAL_AGK_CASE: autopilot-reviewed-change

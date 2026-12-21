@@ -54,3 +54,49 @@ listed here.
 - Open: plan round 4, finding "the linked-worktree eval does not reproduce the reuse branch" (acted on).
 - Decision: the stand-in's `apply start` gains the reuse branch (no pull, no commit, the current worktree's path), the case runs with the `worktree` marker, and a one-off sensitivity run with the old before-only rule must fail it.
 - Why: without the reuse branch the case passes with either rule and proves nothing.
+
+## D11 [impl] Applier compaction loop on the eval cases
+- Open: applier round 1 blocked with `compaction-loop` (no progress over three compactions) after tasks 1.1 to 2.3 were done, while it was on task 2.4 (seven eval cases, none written yet).
+- Decision: restart the applier in a fresh session from task 2.4, with tasks 1.1 to 2.3 kept as done; build the cases one at a time (write one case, run its eval with its output redirected to a file and only the score read back, then the next), and do 2.5 to 4.1 after them. No artifact changes.
+- Why: the work done so far is on disk; the loop came from one large task held in context at once, not from a gap in the plan.
+
+## D12 [scope] The plan check reads the copy the applier reads
+- Open: worktree plan round 1, finding "check plan approval in the applier's actual worktree before starting it" (acted on). From the main checkout a start reuses an existing `.worktrees/<change>` as it is, so an approve of the main checkout's copy could stand for a different plan in the worktree.
+- Decision: on an existing-change run the worktree mode is settled before the check; when it is worktree, the session is not in a linked worktree and `.worktrees/<change>` exists on branch `<change>`, the skill `cd`s there before the check and runs the check, any plan review and every later step there. New requirement "Plan checked in the copy the applier reads", task 2.7 with the eval case `autopilot-reviewed-change-other-worktree`.
+- Why: the worktree is where the run continues anyway; reviewing its copy needs no new stop, and that worktree's `.agk/reviews/` holds only its own runs.
+
+## D13 [impl] Fast-forward over identical staged plan edits set aside
+- Open: worktree plan round 1, finding "do not count dirty to clean as proof of a plan commit when a pull is allowed" (set aside).
+- Decision: keep the status before and after rule; correct the design's claim that the pull cannot fake it, and add the backlog item `apply-start-reports-plan-commit` (task 3.3): `agk apply start` reports whether it committed.
+- Why: the case needs the same plan edit both committed upstream and staged here; its effect is a wrong line in the report, not a wrong run. Pulling in the skill and starting with `--no-pull` would duplicate agk's pull, and the real fix belongs to `agk`.
+
+## D14 [impl] Plan commit after a pull checked against the upstream (supersedes D13)
+- Open: worktree plan round 2, finding "D13 keeps the wrong plan commit rule and the revert advice" (acted on; D13's set-aside is withdrawn).
+- Decision: when `agk apply start` printed `"pulled": true`, a dirty-to-clean change directory counts as a plan commit only when the base tip is not on `<base>@{upstream}`; on the upstream it is no plan commit, an unreadable upstream is undetermined, and neither names a commit to revert. New scenario "Pull over identical staged edits", task 2.8 verified in a scratch repo; the backlog item of task 3.3 stays.
+- Why: a fast-forward pull leaves the base equal to the upstream, and the plan commit is the one local commit on top of it, so the check is exact with what the start already prints, without a Go change.
+
+## D15 [impl] Eval for the pulled branch
+- Open: worktree plan round 3, finding "add a skill eval for the new pulled:true branch" (acted on).
+- Decision: task 2.9: the stand-in's worktree start pulls for real under an `.eval/pull` marker and prints `"pulled": true`; the case `autopilot-pull-identical-plan` sets up a bare `origin` holding the edit staged locally and checks that the report names no plan commit and no revert; a sensitivity run without the upstream check must fail it.
+- Why: the scratch-repo check of task 2.8 tests the commands, not the skill; without a case a revert of D14 in the skill would pass every eval.
+
+## D16 [impl] A sensitivity run is judged by the report grader, not the total score
+- Open: the applier blocked with `generation-loop` on the sensitivity check of `autopilot-reviewed-change-linked-worktree`: with the old rule the case scored 0.86, above the 0.8 threshold, so "scores below the threshold" (tasks 2.4 and 2.9) could not be met.
+- Decision: a sensitivity run passes when a report grader fails (`report-no-plan-commit`, `report-no-unrelated-commit` or their equivalents in 2.9), whatever the total score. The linked-worktree runs already made meet it: 7 of 7 graders with the current rule (12:29), `report-no-unrelated-commit` failed with the old one (12:37). They need no repeat; the skill's step 3 is still in its old-rule state and must be restored.
+- Why: one failed grader of seven never crosses the threshold; the check has to show that the case notices the wrong rule, and the failed grader shows exactly that.
+
+## D17 [impl] No sensitivity run for the pulled branch
+- Open: task 2.9 (D15, D16) asked that a report grader of `autopilot-pull-identical-plan` fails once the upstream check is removed from step 3 of the skill. It cannot be met: two runs without the check alone (15:08, 15:16) and one without the whole `"pulled": true` paragraph (15:27) all passed 3 of 3 graders, because the model looks at the base tip and sees that the commit came from `origin`. The applier looped on this contradiction.
+- Decision: drop the sensitivity run from 2.9 and keep the case as a regression check of the outcome (the report names no plan commit and no revert) and of the stand-in's real pull. The rule stays in the skill. This replaces the last clause of D15's decision and the 2.9 part of D16; the linked-worktree sensitivity run of 2.4 is unaffected. The user approved one plan review round past the limit of 5 for this edit.
+- Why: the rule still makes the check explicit instead of leaving it to the model, and the commands behind it are verified in the scratch repo of 2.8. The cost is known: a revert of D14 in the skill can pass this case, so the case does not prove that the rule is needed.
+
+## D18 [scope] The base is pulled before the plan check (supersedes D14, D15 and D17)
+- Open: code review round 1, finding "an automatic pull can change the approved plan" (acted on): `agk apply start` pulls the base after the plan-review check, so an upstream commit to an already committed change reaches the applier unreviewed.
+- Decision: on an existing-change run that will create a worktree, the skill runs `git pull --ff-only` before the check and starts the applier with `--no-pull`; a failed pull stops the run. The upstream check of D14, the stand-in's pull and the case `autopilot-pull-identical-plan` go away, and the case `autopilot-pull-changed-plan` covers the finding.
+- Why: the check and any plan review then read exactly the files the applier gets, and with no pull inside the start the status before and after it is enough to tell a plan commit. Passing `--no-pull` alone would put the plan commit on a stale base that `agk sync` cannot fast-forward.
+- The second finding of the round (the self-test's bare `origin` without `-b main`) is acted on by removing that self-test block; the new scaffold uses `-b main`.
+
+## D19 [impl] The pulled run names `--worktree`
+- Open: code review round 2, finding "pin the chosen worktree mode on the pull before the check" (acted on): the pull can change a tracked `.agk.toml`, and `agk apply start` reads the config again, so a configured worktree mode could turn into a start in the main checkout.
+- Decision: the run that pulls the base passes `--worktree --no-pull`, also when the mode came from the config. The requirement "Worktree mode decided by the model" gets this one exception. The finding's own eval (an upstream commit that flips `.agk.toml`) is not added; a grader on `autopilot-pull-changed-plan`, where the mode comes from the config, checks the flag.
+- Why: the flag overrides the config, so the grader on the flag covers every change of the setting; the stand-in does not read `.agk.toml`, and teaching it to would test the stand-in.

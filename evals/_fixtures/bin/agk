@@ -161,6 +161,7 @@ case "$cmd $sub" in
   dir="$root/.agk/reviews/$n"
   mkdir -p "$dir/rounds/1"
   echo 1 > "$dir/round"; echo "$change" > "$dir/change"
+  printf '{"worker":{"harness":"codex"},"change":"%s","interactive":true}\n' "$change" > "$dir/worker.json"
   checksums "$change" > "$dir/rounds/1/checksums"
   printf '{"companion":"%s","dir":"%s","started":true}\n' "$companion" "$dir"
   ;;
@@ -343,18 +344,33 @@ case "$cmd $sub" in
   # --pending-worktree, with branch.<change>.agkBase and eval.log); the stand-in
   # only brings the plan into it.
   if [ "$mode" = worktree ]; then
-    base="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
-    wt="$root/.eval/worktree"
-    [ -d "$wt" ] || die "$wt is missing: the scaffold must make the worktree"
-    [ "$(git -C "$wt" config --get "branch.$change.agkBase" || true)" = "$base" ] || die "branch.$change.agkBase is not $base"
-    G=(-c user.name=eval -c user.email=eval@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null)
-    git -C "$root" "${G[@]}" add -- "openspec/changes/$change" || die "plan commit: git add failed"
-    git -C "$root" "${G[@]}" commit -q -m "chore(openspec): plan $change (agk apply start)" -- "openspec/changes/$change" || die "plan commit failed"
-    note "plan commit: $(git -C "$root" rev-parse --short HEAD) $(git -C "$root" log -1 --format=%s)"
-    mkdir -p "$wt/openspec/changes"
-    rm -rf "$wt/openspec/changes/$change"
-    cp -R "$root/openspec/changes/$change" "$wt/openspec/changes/$change"
-    runroot="$wt"; wtjson="\"$wt\""
+    # Reuse branch: the session runs in a linked worktree on branch <change> with
+    # branch.<change>.agkBase set (what scaffold-archive.sh --worktree builds): no
+    # pull, no commit, no .eval/worktree; the worktree is the path.
+    linked=0
+    if [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" != "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then linked=1; fi
+    if [ "$linked" = 1 ] && [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$change" ] && [ -n "$(git config --get "branch.$change.agkBase" 2>/dev/null || true)" ]; then
+      runroot="$root"; wtjson="\"$root\""
+      note "plan commit: none (worktree reused)"
+    else
+      base="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
+      wt="$root/.eval/worktree"
+      [ -d "$wt" ] || die "$wt is missing: the scaffold must make the worktree"
+      [ "$(git -C "$wt" config --get "branch.$change.agkBase" || true)" = "$base" ] || die "branch.$change.agkBase is not $base"
+      G=(-c user.name=eval -c user.email=eval@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null)
+      # As CommitPaths does, an empty change directory makes no plan commit.
+      if [ -n "$(git -C "$root" status --porcelain -- "openspec/changes/$change")" ]; then
+        git -C "$root" "${G[@]}" add -- "openspec/changes/$change" || die "plan commit: git add failed"
+        git -C "$root" "${G[@]}" commit -q -m "chore(openspec): plan $change (agk apply start)" -- "openspec/changes/$change" || die "plan commit failed"
+        note "plan commit: $(git -C "$root" rev-parse --short HEAD) $(git -C "$root" log -1 --format=%s)"
+      else
+        note "plan commit: none"
+      fi
+      mkdir -p "$wt/openspec/changes"
+      rm -rf "$wt/openspec/changes/$change"
+      cp -R "$root/openspec/changes/$change" "$wt/openspec/changes/$change"
+      runroot="$wt"; wtjson="\"$wt\""
+    fi
   fi
   n=1; while [ -e "$runroot/.agk/applies/$n" ]; do n=$((n + 1)); done
   dir="$runroot/.agk/applies/$n"

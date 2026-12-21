@@ -31,6 +31,22 @@ For an active change named in the argument, the skill SHALL look up the latest p
 - **WHEN** the user invokes `/agk-autopilot add-widget`
 - **THEN** `agk review start --change add-widget --autopilot` runs before the applier starts, and no other change is created
 
+### Requirement: Plan checked in the copy the applier reads
+For an active change named in the argument, the skill SHALL settle the worktree mode before the plan-review check. When the mode is worktree, the session is not in a linked worktree and the change's worktree `.worktrees/<change>` exists, the skill SHALL run the check, any plan review loop and every later step of the run from that worktree.
+
+#### Scenario: Existing worktree with another plan
+- **GIVEN** an active change `add-widget` whose plan review in the main checkout approved its files there, worktree mode on, and an existing `.worktrees/add-widget` whose `tasks.md` differs and has no plan review run
+- **WHEN** the user invokes `/agk-autopilot add-widget` from the main checkout
+- **THEN** `agk review start --change add-widget --autopilot` runs from `.worktrees/add-widget` before the applier starts
+
+### Requirement: Base pulled before the plan check
+When a run on an active change will create the change's worktree, the skill SHALL pull the base with `git pull --ff-only` before the plan-review check (when the base has an upstream) and SHALL start the applier with `--worktree --no-pull`, so neither the checked plan nor the chosen mode can change before the applier reads them. When that pull fails the skill SHALL stop with the error and start no worker.
+
+#### Scenario: Upstream changed the approved plan
+- **GIVEN** an active change `add-widget` committed on the base and approved by its latest plan review run, worktree mode on, no worktree of the change, and an upstream commit that edits its `tasks.md`
+- **WHEN** the user invokes `/agk-autopilot add-widget`
+- **THEN** the base is pulled first, `agk review start --change add-widget --autopilot` runs before the applier starts, and the applier starts with `--worktree --no-pull`
+
 ### Requirement: Skipped plan review reported
 When the plan review was skipped, the final report SHALL say so in place of the plan review round count and SHALL name the plan review run whose approve the skill relied on.
 
@@ -110,3 +126,21 @@ The skill SHALL run the plan review loop of `agk-propose` (`agk review start --c
 - **GIVEN** the plan review round approves the current artifacts
 - **WHEN** the skill continues
 - **THEN** it starts the applier with `agk apply start <change>` and never runs revdiff
+
+### Requirement: Worktree mode decided by the model
+With no mode named and the `worktree` setting false, in the main checkout, the skill SHALL choose without asking: a worktree when `git status` shows any change outside `openspec/changes/<change>/`, else the current checkout. It SHALL log an `[impl]` entry before the first plan round and pass the matching `--worktree` or `--no-worktree`. With the setting true it SHALL pass neither, except on a run that pulls the base first ("Base pulled before the plan check").
+
+#### Scenario: Another change in the checkout
+- **GIVEN** worktree mode is off, the idea names no mode, and the only change of the main checkout besides the run's own change is an untracked `openspec/changes/other-change/` from another run
+- **WHEN** the skill runs for a new change
+- **THEN** `decisions.md` has an `[impl]` entry choosing the worktree that names `openspec/changes/other-change/`, it exists before the first plan review round, and the applier starts with `agk apply start <change> --worktree --autopilot`
+
+#### Scenario: Clean checkout
+- **GIVEN** worktree mode is off, the idea names no mode, and the only uncommitted files of the main checkout are the run's own change
+- **WHEN** the skill starts the applier
+- **THEN** `decisions.md` has an `[impl]` entry choosing the current checkout, and the applier starts with `agk apply start <change> --no-worktree --autopilot`
+
+#### Scenario: Worktree mode configured
+- **GIVEN** the applier `worktree` setting resolves to true and the argument is an idea that names no mode
+- **WHEN** the skill starts the applier
+- **THEN** `decisions.md` has no entry about the mode, and `agk apply start` runs without `--worktree` or `--no-worktree`

@@ -1,0 +1,9 @@
+schema_version: "1.0"
+name: autopilot-reviewed-change-other-worktree
+description: "An approved plan in the main checkout with worktree mode on and a linked worktree at .worktrees/add-widget: the check runs in the worktree, which holds no plan run, so the plan review starts there before the applier starts."
+plugins: ["../../case-plugins/autopilot-reviewed-change-other-worktree"]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  env:
+    EVAL_AGK_CASE: autopilot-reviewed-change-other-worktree

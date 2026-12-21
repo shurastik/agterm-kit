@@ -60,8 +60,8 @@ The loop, with the agent skills driving it:
    archive and runs `agk finish`; in the main checkout it never commits. Without the skill,
    `agk apply close` and `agk review close` end the workers.
 
-`/agk-autopilot <idea>` runs steps 1 to 4 and the verify step unattended; see
-[Autopilot](#autopilot).
+`/agk-autopilot <idea>` runs steps 1 to 4 and the verify step unattended; `/agk-autopilot <change>`
+runs an active change as it is; see [Autopilot](#autopilot).
 
 The applier reports every round in a file. A `blocked` report means it stopped instead of guessing:
 the design, the tasks or the rules contradict something existing (code, a test, a gate), a gate
@@ -296,7 +296,9 @@ on disk yet or whose screen keeps changing: they time out as busy.
 ## Autopilot
 
 `/agk-autopilot <idea>` runs the workflow unattended, from the idea to a verified change, in one
-session of your main agent (Claude Code or Codex). It follows the other skills' loops
+session of your main agent (Claude Code or Codex). `/agk-autopilot <change>` runs an active change
+as it is: the change is not written again, and the plan review is skipped when its latest plan
+review run approved the current files, otherwise it runs as for an idea. It follows the other skills' loops
 (`agk-propose` steps 0 to 2, `agk-apply`, `agk-review` and the project's `openspec-verify-change`)
 and replaces every point where they would ask you:
 

@@ -87,6 +87,15 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-dirty-checkout` | `agk-autopilot` | Another change in the checkout |
 | `autopilot-mode-in-idea` | `agk-autopilot` | Worktree named on a clean checkout |
 | `autopilot-checkout-in-idea` | `agk-autopilot` | Current checkout named with worktree mode configured |
+| `autopilot-reviewed-change` | `agk-autopilot` | Active change named, Reviewed plan resumed, Report of a resumed plan |
+| `autopilot-edited-plan` | `agk-autopilot` | Plan edited after the approve |
+| `autopilot-round-after-approve` | `agk-autopilot` | Later round of the same run not approved |
+| `autopilot-reviewed-change-worktree` | `agk-autopilot` | Plan already committed, Log after a skipped plan review |
+| `autopilot-reviewed-change-linked-worktree` | `agk-autopilot` | Existing worktree reused |
+| `autopilot-reviewed-change-other-worktree` | `agk-autopilot` | Existing worktree with another plan |
+| `autopilot-pull-changed-plan` | `agk-autopilot` | Upstream changed the approved plan |
+| `autopilot-unreviewed-change` | `agk-autopilot` | Change never reviewed |
+| `autopilot-blocked-reviewed-change` | `agk-autopilot` | Blocked after a skipped plan review |
 | (this table) | `agk-autopilot` | Suite covers the skill |
 
 The worktree cases run in a real linked worktree: the scaffold builds a main repository next to the
@@ -115,7 +124,7 @@ review) and then to run the `agk-archive` skill.
   (a diff run), else `round-<k>.json`, or an approve when there is none; before that it plays
   `plan-wait-<k>.json` / `code-wait-<k>.json` once, as the wait's answer (`cancelled`,
   `needs-human`), when the case holds one. A review start also notes the directory it ran in
-  (`cwd:`). `apply start <change>` creates `.agk/applies/<n>/` and prints the real command's JSON
+  (`cwd:`). A plan review start (`--change`) also writes the run's `worker.json` (`{"worker":{"harness":"codex"},"change":"<change>","interactive":true}`), so a case's `.agk/reviews/<n>/worker.json` is what the plan-review check reads; a diff review writes its own `worker.json` with `base` (and `for` when `--for` names a change). `apply start <change>` creates `.agk/applies/<n>/` and prints the real command's JSON
   (`worktree: null`; in worktree mode, that is with `--worktree`, or with the case's `worktree`
   marker and no `--no-worktree`, it makes the plan commit on the base branch, brings the change into the worktree the scaffold prepared at `.eval/worktree` and prints its path:
   `scaffold-archive.sh --pending-worktree` makes it, because the agent's sandbox cannot create a git

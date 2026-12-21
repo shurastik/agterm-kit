@@ -19,6 +19,9 @@ repeats costs a reviewer companion and several rounds for a plan that already pa
   run's last round approved with no findings, its `approved.sha` is the manifest of that round, and
   it matches the change's current files (the checksum manifest of `agk-propose`), the plan review
   loop is skipped. Otherwise the loop runs from round 1 on the existing change.
+- For an existing change that gets a new worktree, the skill pulls the base before the plan check and
+  starts the applier with `--worktree --no-pull`, so an upstream commit can replace neither an
+  approved plan nor the chosen mode.
 - After a skipped plan review the decisions step 1 takes (the worktree-mode entry) are written to
   `decisions.md` only after `agk apply start`, in the checkout the applier works in, so they are
   outside the worktree's plan commit and inside the code review's diff.
@@ -45,7 +48,7 @@ repeats costs a reviewer companion and several rounds for a plan that already pa
 ### Modified Capabilities
 - `autopilot-workflow`: the skill accepts an active change in place of an idea and writes a change
   with `openspec-propose` only for an idea, skips the plan review when the last round of the
-  change's latest plan review run approved its current files, writes the decisions of a skipped
+  change's latest plan review run approved its current files, pulls the base before that check, writes the decisions of a skipped
   review after `agk apply start`, reports a plan commit only when one was made, opens a plan reviewer on demand for a blocked applier, and reports
   the skipped review.
 

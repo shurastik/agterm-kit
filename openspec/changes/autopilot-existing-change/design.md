@@ -77,6 +77,42 @@ Alternative: `agk review fresh` for plan runs. It would need `agk` to record a f
 round, Go code and tests, and would then replace the manifest in `agk-propose` too. Out of scope
 here; a backlog item records it.
 
+### The check reads the copy the applier will read
+
+In worktree mode a start from the main checkout reuses an existing `.worktrees/<change>` as it is
+(`internal/cli/worktree.go`: no copy from main, no pull, no commit), so the applier reads the
+worktree's copy of the change, which may differ from the main checkout's. On an existing-change run
+the skill therefore settles **Worktree mode** first (its rules read only the argument, the config and
+the checkout's status, not the review runs), and when the mode is worktree, the session is not in a
+linked worktree and `git worktree list --porcelain` holds `.worktrees/<change>` on branch `<change>`,
+it `cd`s into that worktree before the check. The check, a plan review loop the check does not skip,
+`agk apply start` (which then takes the linked-worktree path and reuses it) and every later step run
+there. Its `.agk/reviews/` holds only the runs started there, so an approve recorded in the main
+checkout never stands for the worktree's files.
+
+Alternative: refuse the start when the two copies differ. Rejected: the worktree is where the run
+continues anyway, and reviewing its copy needs no new stop.
+
+### The base is pulled before the check
+
+A worktree start from the main checkout pulls the base first (`internal/cli/worktree.go`,
+`worktreeRoot`) and after the pull checks only that the change is still ready to apply. A plan
+already committed on the base could therefore be approved, skipped by the check and then replaced by
+an upstream commit before the applier reads it. So on an existing-change run, when the mode is
+worktree, the session is not in a linked worktree, `.worktrees/<change>` does not exist and the base
+has an upstream (`git rev-parse --abbrev-ref '@{upstream}'` succeeds), the skill runs `git pull
+--ff-only` itself before the check. The check, and a plan review it does not skip, then read the
+pulled files. `agk apply start` gets `--no-pull` in this case (with or without an upstream), so
+nothing moves the plan after that. It also gets `--worktree`, even when the mode came from
+`applier.worktree = true`: the pull can change a tracked `.agk.toml`, and `agk apply start` reads the config again, so
+without the flag the applier could start in the main checkout (D19). A failed pull stops the run with git's error, as the same pull
+inside `agk apply start` would. An idea is not affected: its change does not exist upstream.
+
+Alternative: only pass `--no-pull`, without pulling. Rejected: the plan commit would land on a stale
+base, which then diverges from its upstream, and `agk sync` pulls with `--ff-only`.
+
+Alternative: compare the manifest again after the start. Rejected: the applier is already reading.
+
 ### `decisions.md` after a skipped review is written after `agk apply start`
 
 `agk-propose` writes no `decisions.md`, so its `approved.sha` cannot list one; the check runs
@@ -112,8 +148,10 @@ runs in, right before and right after `agk apply start`: non-empty before and em
 committed them, and only then step 3 reads `git log -1 <base>` as the plan commit. Every other
 outcome (clean before, or still dirty after) means no plan commit: the report says `agk apply
 start` made no plan commit, without claiming why, and names no commit to revert. The pull of a new
-worktree start cannot fake the answer: a fast-forward that touched those uncommitted files would
-fail the start.
+worktree start cannot fake the two signs: an existing change is pulled before the check and started
+with `--no-pull` ("The base is pulled before the check"), and the files of a change written in this
+run are untracked, which a fast-forward never overwrites. A backlog item records the real fix: `agk
+apply start` saying whether it committed.
 
 Alternative: match the subject of `git log -1 <base>` against agk's plan commit message. Rejected:
 it ties the skill to the message text (the eval stand-in's already differs, see the backlog), and a

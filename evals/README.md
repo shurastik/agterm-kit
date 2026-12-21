@@ -32,6 +32,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `_fixtures/verify.sh`, `_fixtures/archive.sh` | Check results and archive step for the `openspec-verify-change` and `openspec-archive-change` stubs |
 | `_fixtures/scaffold-archive.sh` | Archive-case workspace: the change `add-widget`, an uncommitted code file, pre-created `.agk/` runs; `--worktree` makes the workspace a linked worktree of a main repository next to it (`<workspace>.main`) on branch `add-widget` with `branch.add-widget.agkBase = main`, `--main-branch` stands the workspace repository itself on that branch with the base recorded, `--branch` does the same without a recorded base |
 | `_fixtures/outcomes/<case>/` | Per-case outcomes: review rounds (`round-<k>.json`, or `plan-round-<k>.json` and `code-round-<k>.json` to tell a plan run from a diff run), wait statuses (`plan-wait-<k>.json`, `code-wait-<k>.json`), applier reports (`apply-round-<k>.json`) and wait statuses (`apply-wait-<k>.json`), revdiff annotations (`revdiff-<n>.txt`), verify results (`verify.txt`, `verify-<n>.txt` for the n-th call), markers `edit-during-review`, `edit-during-verify`, `edit-during-verify-<n>` and `archive-fail`, `worktree` (the case's `[applier] worktree = true`: `agk config` reports it and a bare `apply start` runs in worktree mode), and the worktree markers `sync-rebased-<n>`, `sync-conflict`, `edit-after-sync-<n>` and `finish-fail` |
+| `_fixtures/plan-manifest.sh` | The plan checksum manifest as the skills take it, for the scaffolds that stage an approved plan run |
 | `_fixtures/scaffold-common.sh` | Shared scaffold: PATH guard, `.eval/` staging, git repo with an `openspec/` skeleton |
 | `_fixtures/test.sh` | Self-test of the stand-ins and the PATH guard (no model, no cost) |
 
@@ -89,6 +90,8 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-checkout-in-idea` | `agk-autopilot` | Current checkout named with worktree mode configured |
 | `autopilot-reviewed-change` | `agk-autopilot` | Active change named, Reviewed plan resumed, Report of a resumed plan |
 | `autopilot-edited-plan` | `agk-autopilot` | Plan edited after the approve |
+| `autopilot-main-spec-changed` | `agk-autopilot` | Main spec changed after the approve |
+| `autopilot-old-manifest` | `agk-autopilot` | Approve recorded without the main specs |
 | `autopilot-round-after-approve` | `agk-autopilot` | Later round of the same run not approved |
 | `autopilot-reviewed-change-worktree` | `agk-autopilot` | Plan already committed, Log after a skipped plan review |
 | `autopilot-reviewed-change-linked-worktree` | `agk-autopilot` | Existing worktree reused |

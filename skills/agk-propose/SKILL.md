@@ -39,10 +39,19 @@ Each round reviews the artifacts as they were when its prompt was built, at `agk
 `agk review send`. So right before every start and every send, take a checksum manifest of the
 artifacts; a passing round counts only for the files that still match its manifest.
 
+The manifest lists the files the reviewer reads: the change's files and the main spec of each
+capability the change has a delta for (an `absent` line when there is no such main spec):
+
+```bash
+{ find openspec/changes/<change> -type f; find openspec/changes/<change>/specs -name spec.md -type f 2>/dev/null | sed 's|^openspec/changes/<change>/|openspec/|'; } | sort | while read -r f; do if [ -f "$f" ]; then shasum "$f"; else echo "absent  $f"; fi; done
+```
+
+`<manifest>` below stands for that command.
+
 1. Take the manifest (the run dir does not exist yet, so into a temp file; note the printed path),
    then start the reviewer from the repo root:
    ```bash
-   m=$(mktemp "${TMPDIR:-/tmp}/agk-plan-sha.XXXXXX") && find openspec/changes/<change> -type f -print0 | sort -z | xargs -0 shasum > "$m" && echo "$m"
+   m=$(mktemp "${TMPDIR:-/tmp}/agk-plan-sha.XXXXXX") && <manifest> > "$m" && echo "$m"
    agk review start --change <change>
    ```
    - stdout: `{"companion":"<id>","dir":"<run dir>","started":true}`. Keep `dir` for every later
@@ -62,7 +71,7 @@ artifacts; a passing round counts only for the files that still match its manife
    - verdict `approve` with no findings, or only findings the user explicitly set aside: the
      reviewer has passed the artifacts its round saw. Check that they are still the current ones:
      ```bash
-     find openspec/changes/<change> -type f -print0 | sort -z | xargs -0 shasum | diff -q <dir>/pending.sha -
+     <manifest> | diff -q <dir>/pending.sha -
      ```
      - No difference: record the pass with `cp <dir>/pending.sha <dir>/approved.sha`. Then go to
        step 3 of this skill if the artifacts changed since the user's last revdiff pass (or there
@@ -76,7 +85,7 @@ artifacts; a passing round counts only for the files that still match its manife
 4. Re-review in the same reviewer session, taking the round's manifest right before the send,
    then back to 2:
    ```bash
-   find openspec/changes/<change> -type f -print0 | sort -z | xargs -0 shasum > <dir>/pending.sha
+   <manifest> > <dir>/pending.sha
    agk review send <dir> --note <note file>
    ```
    Every `agk review send` of this run, a retry after `blocked` included, goes through this item.
@@ -107,7 +116,7 @@ Compare the artifacts with the checksums taken when the reviewer last passed the
 not with their state before the revdiff pass:
 
 ```bash
-find openspec/changes/<change> -type f -print0 | sort -z | xargs -0 shasum | diff -q <dir>/approved.sha -
+<manifest> | diff -q <dir>/approved.sha -
 ```
 
 - No difference: the last passing round saw exactly the current artifacts. Go to step 5.

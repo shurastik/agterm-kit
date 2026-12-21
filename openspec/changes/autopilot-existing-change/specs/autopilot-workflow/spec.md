@@ -9,7 +9,7 @@ When the first word of the argument is the name of an active OpenSpec change, th
 - **THEN** no new change is created, the existing artifacts of `add-widget` are not rewritten, and the applier starts with `agk apply start add-widget`
 
 ### Requirement: Plan review skipped when already approved
-For an active change named in the argument, the skill SHALL look up the latest plan review run of that change in the repository's `.agk/reviews/`. It SHALL skip the plan review loop only when that run's last round is completed with an approve and no findings, the approve was recorded for that round's files, and those files are exactly the change's current files. In every other case it SHALL run the plan review loop from its first round on the existing change.
+For an active change named in the argument, the skill SHALL look up its latest plan review run in the repository's `.agk/reviews/`. It SHALL skip the plan review loop only when that run's last round approved with no findings, and the files that round reviewed (the change's files and the main spec of each capability it has a delta for) are exactly the current ones. In every other case it SHALL run the plan review loop from its first round on the existing change.
 
 #### Scenario: Reviewed plan resumed
 - **GIVEN** an active change `add-widget` whose latest plan review run's last round approved its current files
@@ -18,6 +18,16 @@ For an active change named in the argument, the skill SHALL look up the latest p
 
 #### Scenario: Plan edited after the approve
 - **GIVEN** an active change `add-widget` whose latest plan review run recorded an approve, and a file of the change edited after it
+- **WHEN** the user invokes `/agk-autopilot add-widget`
+- **THEN** `agk review start --change add-widget --autopilot` runs before the applier starts
+
+#### Scenario: Main spec changed after the approve
+- **GIVEN** an active change `add-widget` with a delta for `widget`, whose latest plan review run recorded an approve, and `openspec/specs/widget/spec.md` edited after it with no file of the change edited
+- **WHEN** the user invokes `/agk-autopilot add-widget`
+- **THEN** `agk review start --change add-widget --autopilot` runs before the applier starts
+
+#### Scenario: Approve recorded without the main specs
+- **GIVEN** an active change `add-widget` with a delta for `widget`, whose latest plan review run recorded an approve for the change's files alone, and `openspec/specs/widget/spec.md` removed after it
 - **WHEN** the user invokes `/agk-autopilot add-widget`
 - **THEN** `agk review start --change add-widget --autopilot` runs before the applier starts
 

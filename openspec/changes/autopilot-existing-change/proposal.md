@@ -22,6 +22,9 @@ repeats costs a reviewer companion and several rounds for a plan that already pa
 - For an existing change that gets a new worktree, the skill pulls the base before the plan check and
   starts the applier with `--worktree --no-pull`, so an upstream commit can replace neither an
   approved plan nor the chosen mode.
+- The checksum manifest of `agk-propose`, which the check reads, also lists the main spec of each
+  capability the change has a delta for, as the plan review covers them: a main spec edited after the
+  approve leads to a new plan review.
 - After a skipped plan review the decisions step 1 takes (the worktree-mode entry) are written to
   `decisions.md` only after `agk apply start`, in the checkout the applier works in, so they are
   outside the worktree's plan commit and inside the code review's diff.
@@ -51,9 +54,12 @@ repeats costs a reviewer companion and several rounds for a plan that already pa
   change's latest plan review run approved its current files, pulls the base before that check, writes the decisions of a skipped
   review after `agk apply start`, reports a plan commit only when one was made, opens a plan reviewer on demand for a blocked applier, and reports
   the skipped review.
+- `propose-workflow`: the artifacts of a plan review round include the main spec of each capability the
+  change has a delta for.
 
 ## Impact
 
+- `skills/agk-propose/SKILL.md` (the manifest command).
 - `skills/agk-autopilot/SKILL.md` (description, steps 1 to 3, **Applier blocked**, final report).
 - `evals/_fixtures/bin/agk` (plan run `worker.json`, empty plan commit skipped), new cases under `evals/cases/` and
   `evals/case-plugins/`, `evals/_fixtures/outcomes/`, `evals/README.md`.

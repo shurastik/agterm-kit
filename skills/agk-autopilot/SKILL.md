@@ -195,7 +195,10 @@ The plan was approved when all of these hold:
 2. Its last round (`k=$(cat "$latest/round")`) is completed: `$latest/rounds/$k/review.json` exists
    and holds verdict `approve` with an empty `findings` list (read the JSON yourself).
 3. The approve was recorded for that round's files: `cmp -s "$latest/approved.sha" "$latest/pending.sha"`.
-4. The files are still those: `find openspec/changes/<change> -type f -print0 | sort -z | xargs -0 shasum | diff -q "$latest/approved.sha" -`.
+4. The files are still those:
+   ```bash
+   { find openspec/changes/<change> -type f; find openspec/changes/<change>/specs -name spec.md -type f 2>/dev/null | sed 's|^openspec/changes/<change>/|openspec/|'; } | sort | while read -r f; do if [ -f "$f" ]; then shasum "$f"; else echo "absent  $f"; fi; done | diff -q "$latest/approved.sha" -
+   ```
 
 All four hold: skip step 2 (go to step 3 with no plan reviewer open) and keep the decisions step 1
 takes for later (see **Decisions**). Anything else — no run, an unfinished or non-approve round, an
@@ -402,7 +405,8 @@ off` first (the line must not claim an autopilot that has stopped), then report 
 - The argument may name an active change: the first word equal to an active change's name makes the
   run an existing-change run (no `openspec-propose`, the rest of the argument is the user's notes);
   any other argument is an idea. The plan review is skipped only when the latest plan review run of
-  the change approved its current files.
+  the change approved its current files (the change's files and the main spec of each capability it
+  has a delta for).
 - The code review scope includes `openspec/changes/<change>/`, so `decisions.md` and `tasks.md` are
   reviewed with the code.
 - Run artifacts live in `<repo>/.agk/reviews/` and `<repo>/.agk/applies/` (under the worktree in

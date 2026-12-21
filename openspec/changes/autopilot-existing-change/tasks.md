@@ -192,3 +192,37 @@
   with one run of `autopilot-worktree` that an idea with the mode configured still gets no flag.
 - [x] 6.3 Run `openspec validate autopilot-existing-change --strict` and `bash evals/_fixtures/test.sh`,
   and verify both pass.
+
+## 7. Code review of the rebased branch
+
+- [x] 7.1 In `skills/agk-propose/SKILL.md` step 2, define the manifest command of the design section "The
+  manifest covers the main specs too" once, before the numbered list, and use it as `<manifest>` in the
+  four places that spell out the old `find ... | xargs -0 shasum` (step 2 items 1, 3 and 4, step 4).
+  Say that it lists the change's files and the main spec of each capability with a delta, because the
+  reviewer reads both.
+- [x] 7.2 In `skills/agk-autopilot/SKILL.md` step 1, item 4 of the check runs the same command, spelled
+  out in a code block, piped to `diff -q "$latest/approved.sha" -`; the note at the end that names "its
+  current files" says the main specs count too.
+- [x] 7.3 Add the eval case `autopilot-main-spec-changed` (with its case plugin): `add-widget` committed,
+  `openspec/specs/widget/spec.md` committed before the approve, the approved plan run with a manifest
+  taken by the new command, then only the main spec edited and committed. Graders as in
+  `autopilot-edited-plan`. Add it to the `evals/README.md` table with the scenario "Main spec changed
+  after the approve". Verify with one run each of `autopilot-main-spec-changed`,
+  `autopilot-reviewed-change` (still skipped) and `autopilot-happy-path`, and of one `agk-propose` case
+  that edits the artifacts after an approve.
+- [x] 7.4 In `docs/backlog/plan-round-fingerprint-in-agk.md`, the manifest covers the change's files and
+  the main specs it touches; `agk`'s fingerprint has to cover both.
+- [x] 7.5 Run `openspec validate autopilot-existing-change --strict` and `bash evals/_fixtures/test.sh`,
+  and verify both pass.
+
+## 8. Code review of the rebased branch, round 2
+
+- [x] 8.1 The manifest command writes an `absent` line for a main spec that does not exist, in both skills
+  and the design (D22).
+- [x] 8.2 Move the scaffolds' manifest into `evals/_fixtures/plan-manifest.sh` and check in
+  `evals/_fixtures/test.sh` that the skills and the script hold the same command and that an edited,
+  removed or new main spec and an older manifest all differ.
+- [x] 8.3 Add the eval case `autopilot-old-manifest`: an approve with a manifest of the change's files
+  alone, the main spec removed after it, and the plan review runs. Run it and the cases whose scaffold
+  changed, one run each; run `bash evals/_fixtures/test.sh` and `openspec validate
+  autopilot-existing-change --strict`.

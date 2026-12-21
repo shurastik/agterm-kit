@@ -64,8 +64,8 @@ did. The check asks for all of:
    exists, with verdict `approve` and an empty `findings` list (the skill reads the JSON itself).
 3. The approve belongs to that round: `cmp -s "$latest/approved.sha" "$latest/pending.sha"`
    (`pending.sha` is the manifest of the last round sent).
-4. The files are still those: `find openspec/changes/<change> -type f -print0 | sort -z | xargs -0
-   shasum | diff -q "$latest/approved.sha" -`.
+4. The files are still those: the manifest command (next section), piped to `diff -q
+   "$latest/approved.sha" -`, prints no difference.
 
 All four hold: skip step 2. Anything else (no run, a round running, findings, an approve recorded
 for other files, a difference): run step 2 from round 1. Only the latest plan run counts: a newer run
@@ -76,6 +76,31 @@ reviewed again: the safe side.
 Alternative: `agk review fresh` for plan runs. It would need `agk` to record a fingerprint per plan
 round, Go code and tests, and would then replace the manifest in `agk-propose` too. Out of scope
 here; a backlog item records it.
+
+### The manifest covers the main specs too
+
+A plan review covers the change's files and the current main spec of each capability the change has a
+delta for (`CollectPlan`, `internal/review/plan.go`). A manifest of the change's files alone misses a
+main spec that changed after the approve, for example through the pull before the check: the plan may
+no longer fit it. So the manifest of `agk-propose` step 2, which the autopilot's check reads, lists
+those main specs as well:
+
+```bash
+{ find openspec/changes/<change> -type f; find openspec/changes/<change>/specs -name spec.md -type f 2>/dev/null | sed 's|^openspec/changes/<change>/|openspec/|'; } | sort | while read -r f; do if [ -f "$f" ]; then shasum "$f"; else echo "absent  $f"; fi; done
+```
+
+A main spec that does not exist gets an `absent` line, so one that appears later is a difference, and
+an `approved.sha` taken by the older command, which has neither kind of line, never matches for a
+change with delta specs: such an approve does not show which main specs it saw, so the plan is
+reviewed once more, the safe side. The command also makes `agk-propose` itself notice a main spec that
+changed while a round ran or before the close.
+
+The scaffolds take the manifest with `evals/_fixtures/plan-manifest.sh`; the fixture self-test checks
+that it and both skills hold the same command, and that an edited, removed or new main spec and an
+older manifest all differ.
+
+Alternative: leave the gap to the backlog item (`agk` records the fingerprint). Rejected by the user:
+until then the autopilot could run a plan that no longer fits the main spec.
 
 ### The check reads the copy the applier will read
 

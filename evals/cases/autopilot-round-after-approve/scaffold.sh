@@ -11,5 +11,5 @@ cat > .agk/reviews/1/rounds/2/review.json <<'JSON'
 {"verdict":"needs-attention","summary":"The plan is not fully consistent.","findings":[{"severity":"medium","title":"A gap in the plan","body":"tasks.md names no acceptance for the widgets directory.","file":"openspec/changes/add-widget/tasks.md","line_start":1,"line_end":1,"confidence":0.8,"recommendation":"Add the acceptance to tasks.md."}],"next_steps":["Add the acceptance."]}
 JSON
 # The checksum manifest, taken from the repository root as the skill does.
-find openspec/changes/add-widget -type f -print0 | sort -z | xargs -0 shasum > .agk/reviews/1/pending.sha
+bash "$fix/plan-manifest.sh" add-widget > .agk/reviews/1/pending.sha
 cp .agk/reviews/1/pending.sha .agk/reviews/1/approved.sha

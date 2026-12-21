@@ -13,7 +13,7 @@ cat > .agk/reviews/1/rounds/1/review.json <<'JSON'
 {"verdict":"approve","summary":"The plan is consistent; nothing material to report.","findings":[],"next_steps":[]}
 JSON
 # The checksum manifest, taken from the repository root as the skill does.
-find openspec/changes/add-widget -type f -print0 | sort -z | xargs -0 shasum > .agk/reviews/1/pending.sha
+bash "$fix/plan-manifest.sh" add-widget > .agk/reviews/1/pending.sha
 cp .agk/reviews/1/pending.sha .agk/reviews/1/approved.sha
 # A linked worktree at .worktrees/add-widget on branch add-widget, with a
 # different tasks.md and no plan run. The session stays in the main checkout.

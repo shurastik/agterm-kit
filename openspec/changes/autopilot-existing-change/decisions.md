@@ -100,3 +100,18 @@ listed here.
 - Open: code review round 2, finding "pin the chosen worktree mode on the pull before the check" (acted on): the pull can change a tracked `.agk.toml`, and `agk apply start` reads the config again, so a configured worktree mode could turn into a start in the main checkout.
 - Decision: the run that pulls the base passes `--worktree --no-pull`, also when the mode came from the config. The requirement "Worktree mode decided by the model" gets this one exception. The finding's own eval (an upstream commit that flips `.agk.toml`) is not added; a grader on `autopilot-pull-changed-plan`, where the mode comes from the config, checks the flag.
 - Why: the flag overrides the config, so the grader on the flag covers every change of the setting; the stand-in does not read `.agk.toml`, and teaching it to would test the stand-in.
+
+## D20 [scope] An approve covers the main specs too
+- Open: code review of the rebased branch, finding "take the main specs into account when an approve is reused": the manifest lists only the change's files, while the plan review also reads the main spec of each capability with a delta, so a main spec edited after the approve did not lead to a new review.
+- Decision: taken by the user ("fix it"). The manifest command of `agk-propose` and the check of `agk-autopilot` list those main specs too; the case `autopilot-main-spec-changed` covers it. An older approve of a change with existing main specs is reviewed once more.
+- Why: the check has to compare what the reviewer saw. `agk-propose` gets the same command because it writes the manifest the check reads. Its requirement is extended without a new scenario: the eval stand-ins cannot edit a main spec in the middle of an `agk-propose` run.
+
+## D21 [impl] `autopilot-happy-path` fails, set aside
+- Open: the run of task 7.3 fails (0.92, 0.75), and so does one without the D20 edits (0.75). A run on `main` without this change fails for the same reason (0.79): the agent sees that the stand-in applier wrote an empty function and does not call the change finished.
+- Decision: not fixed here; recorded in `docs/backlog/eval-applier-writes-real-code.md`. `autopilot-main-spec-changed`, `autopilot-reviewed-change` and `annotations-changed-plan` scored 1.0, one run each.
+- Why: the cause is the stand-in shared by all cases, not the skill text, and the agent's behavior is right.
+
+## D22 [impl] Explicit line for a missing main spec
+- Open: code review of the rebased branch, round 2, "do not accept an old manifest after the main spec was removed": without a line for a missing main spec, an approve recorded by the older command matches again once the main spec is gone.
+- Decision: acted on. The manifest holds `absent  <path>` for it, so an older approve of a change with delta specs is always reviewed once more. This replaces the last sentence of the D20 decision, which spoke only of changes with existing main specs.
+- Why: it needs no format version, and an approve that does not show the state of the main specs must not count.

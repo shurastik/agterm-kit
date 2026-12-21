@@ -702,6 +702,31 @@ assert ok(N, 'waits-after-each-needs-human', nh2)
 assert not ok(N, 'waits-after-each-needs-human', nh)
 assert not ok(N, 'waits-after-each-needs-human', nh2.replace('agk apply wait /w/a\n  apply round 1: done', 'agk autopilot off', 1))
 PY
+# The plan manifest: both skills spell out the same command, the scaffolds' copy
+# prints the same, and an approve recorded for other files never matches it.
+skill_manifest() { # skill -> its manifest command for the change x
+  sed -n 's/^ *\({ find openspec\/changes\/<change> -type f;.*done\)\( |.*\)\{0,1\}$/\1/p' "$fix/../../skills/$1/SKILL.md" | sed 's/<change>/x/g'
+}
+pm="$(skill_manifest agk-propose)"
+[ -n "$pm" ] && [ "$(printf '%s\n' "$pm" | wc -l)" -eq 1 ] || fail "agk-propose does not define the plan manifest once"
+[ "$pm" = "$(skill_manifest agk-autopilot)" ] || fail "agk-propose and agk-autopilot take different plan manifests"
+mkdir -p "$ws/m/openspec/changes/x/specs/a" "$ws/m/openspec/changes/x/specs/b/c" "$ws/m/openspec/specs/a"
+cd "$ws/m"
+echo t > openspec/changes/x/tasks.md
+echo d | tee openspec/changes/x/specs/a/spec.md > openspec/changes/x/specs/b/c/spec.md
+echo main > openspec/specs/a/spec.md
+take() { bash -c "$pm"; }
+take > m0
+[ "$(cat m0)" = "$(bash "$fix/plan-manifest.sh" x)" ] || fail "plan-manifest.sh differs from the skills' manifest"
+[ "$(cat m0)" = "$(take)" ] || fail "the plan manifest is not stable"
+find openspec/changes/x -type f -print0 | sort -z | xargs -0 shasum > old # as agk-propose took it before
+echo edited > openspec/specs/a/spec.md
+[ "$(cat m0)" != "$(take)" ] || fail "the plan manifest misses an edited main spec"
+rm openspec/specs/a/spec.md
+[ "$(cat m0)" != "$(take)" ] || fail "the plan manifest misses a removed main spec"
+[ "$(cat old)" != "$(take)" ] || fail "a manifest without main specs matches after the main spec was removed"
+echo main > openspec/specs/a/spec.md; mkdir -p openspec/specs/b/c; echo new > openspec/specs/b/c/spec.md
+[ "$(cat m0)" != "$(take)" ] || fail "the plan manifest misses a new main spec"
 cd "$ws/b"
 [ "$(manifest)" = "$before" ] || fail "the checkout's outcomes/ changed during the self-test"
 echo "ok"

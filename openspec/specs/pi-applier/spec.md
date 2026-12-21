@@ -206,17 +206,22 @@ The hook SHALL decide that pi is in a compaction loop in any of three cases. Fir
 - **THEN** the hook writes `rounds/2/compaction-loop` and prints `stop` at once
 
 ### Requirement: pi applier keeps working notes
-The rules of a pi applier run SHALL name the notes file `<run>/notes.md` by its absolute path. They SHALL tell pi to record there what it needs to keep across compactions: decisions taken, signatures and locations it relies on, and the task it is on. After a compaction pi SHALL be told to read the notes and find the open tasks with a search of the tasks file, not to read the plan again. agk SHALL neither create the file nor read it.
+The rules of a pi applier run SHALL name the notes file `<run>/notes.md` by its absolute path. They SHALL tell pi to record there what it needs to keep across compactions: decisions taken, signatures and locations it relies on, the task it is on, and the current round's report path, written at the start of every round from the round prompt it was told to read. After a compaction pi SHALL be told to read the notes and find the open tasks with a search of the tasks file, not to read the plan again. agk SHALL neither create the file nor read it.
 
 #### Scenario: Notes path in the rules
 - **GIVEN** a pi applier run in directory D
 - **WHEN** `agk apply start` writes the run's rules
 - **THEN** the rules name `D/notes.md` as the notes file and tell pi to read it after a compaction instead of the plan
 
+#### Scenario: Report path kept in the notes
+- **GIVEN** a pi applier run in directory D
+- **WHEN** `agk apply start` writes the run's rules
+- **THEN** the rules tell pi to write the current round's report path into `D/notes.md` at the start of every round
+
 #### Scenario: Other harnesses keep their rules
 - **GIVEN** a claude or codex applier run
 - **WHEN** its rules are written or put into its prompt
-- **THEN** they are the applier rules as before this change and name no notes file
+- **THEN** they are the common applier rules alone and name no notes file
 
 ### Requirement: pi applier reads per task
 The first round prompt of a pi applier SHALL NOT ask it to read every context file before writing code. It SHALL tell pi to read the proposal and design once, then per task only that task's entry in the tasks file, the spec scenarios the task names and the code it touches, and to keep the notes file. Other harnesses' prompts SHALL stay as they are.

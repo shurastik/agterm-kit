@@ -84,12 +84,17 @@ The applier SHALL be denied committing, pushing, tagging and rewriting git histo
 - **THEN** codex runs interactively with `--sandbox workspace-write`, `--ask-for-approval never`, model `gpt-5.5` and the repository root as working directory
 
 ### Requirement: Round report
-At the end of every round the applier SHALL be instructed to write `rounds/<k>/report.json`: a JSON object with `status` `done` or `blocked` and `summary`; a blocked report SHALL also carry `problem` and `artifact` (`proposal`, `specs`, `design`, `tasks` or `finding`). agk SHALL treat any other content as an invalid report.
+At the end of every round the applier SHALL be instructed to write `rounds/<k>/report.json`: a JSON object with `status` `done` or `blocked` and `summary`; a blocked report SHALL also carry `problem` and `artifact` (`proposal`, `specs`, `design`, `tasks` or `finding`). agk SHALL treat any other content as an invalid report. The applier's standing rules, which every harness keeps for the whole session (through compactions too), SHALL state where the report goes without the round prompt: the file `report.json` in the directory of the round prompt that the latest kickoff line named (`<run>/rounds/<k>/prompt.md` gives `<run>/rounds/<k>/report.json`), never another file name, extension or round number.
 
 #### Scenario: Blocked on an ambiguous task
 - **GIVEN** the applier stops because task 3.2 has two readings
 - **WHEN** it ends the round
 - **THEN** `rounds/1/report.json` has `status` `blocked`, `artifact` `tasks` and a `problem` naming both readings
+
+#### Scenario: Report path in the rules
+- **GIVEN** an applier run of any harness
+- **WHEN** `agk apply start` writes the run's rules, or puts them into the prompt of a harness without a system-prompt flag
+- **THEN** the rules say that the report is `report.json` in the directory of the round prompt the latest kickoff line named, and that no other name, extension or round number counts
 
 ### Requirement: Claude applier turn state
 A claude applier SHALL have hooks in its settings that record its turn state in the run's `turn.json` with the round the turn belongs to: on a turn start, `running` with round k when the prompt is round k's kickoff line, else with the round already recorded (none: nothing); on a turn end, `stopped` with that round and the number of background tasks in flight and of scheduled wakeups; on a turn that ended on an API error (Claude Code's `StopFailure` hook), `stopped` with that round, nothing in flight, and the time of the failure, which tells one failure from the next. The hooks SHALL NOT set the agent status, print anything or fail the turn.
@@ -166,7 +171,7 @@ A claude applier SHALL have hooks in its settings that record its turn state in 
 ### Requirement: Wait for the applier
 `agk apply wait <run-dir> [--timeout SECONDS]` (default 3600) SHALL print one JSON object with `status` and `round` and exit 0. The status SHALL be `done` or `blocked` from a valid report of the current round (with the report's fields), `needs-human` when the turn ended without a valid report or the agent asks for permission, `cancelled` when the companion is gone, or `running` on timeout. It SHALL NOT close the companion.
 
-For a run whose applier records its turn state, only a turn state of the current round counts; one of an earlier round counts as missing. A recorded turn state of the current round SHALL count as the round having started. A turn that ended with background tasks in flight or a scheduled wakeup SHALL count as a pause, not as the end of the round: `agk apply wait` SHALL keep waiting until the report appears, the applier resumes and ends a turn, a permission prompt opens, the companion is gone or the timeout passes. A timeout during a pause SHALL print `running` with `reason` `background` and `background` set to the number of tasks and wakeups in flight. While the recorded turn state is `running`, a `completed` or `idle` status SHALL NOT end the wait. A turn state that is still missing after the round started and the status shows the turn over SHALL be waited for up to 30 seconds and then treated as a turn that ended with nothing in flight. Before printing `no-report`, the wait SHALL check the companion once more: gone gives `cancelled`, a permission prompt gives `permission`. Runs without recorded turn state SHALL keep deciding from the agent status alone. A turn of the current round recorded as failed SHALL NOT print `no-report`: the wait SHALL retry it (see Retry of a turn that ended on an API error).
+For a run whose applier records its turn state, only a turn state of the current round counts; one of an earlier round counts as missing. A recorded turn state of the current round SHALL count as the round having started. A turn that ended with background tasks in flight or a scheduled wakeup SHALL count as a pause, not as the end of the round: `agk apply wait` SHALL keep waiting until the report appears, the applier resumes and ends a turn, a permission prompt opens, the companion is gone or the timeout passes. A timeout during a pause SHALL print `running` with `reason` `background` and `background` set to the number of tasks and wakeups in flight. While the recorded turn state is `running`, a `completed` or `idle` status SHALL NOT end the wait. A turn state that is still missing after the round started and the status shows the turn over SHALL be waited for up to 30 seconds and then treated as a turn that ended with nothing in flight. Before printing `no-report`, the wait SHALL check the companion once more: gone gives `cancelled`, a permission prompt gives `permission`. Runs without recorded turn state SHALL keep deciding from the agent status alone, except that a codex applier's `idle` counts as the end of its turn only once its screen confirms it (see Codex applier idle confirmed by its screen). A turn of the current round recorded as failed SHALL NOT print `no-report`: the wait SHALL retry it (see Retry of a turn that ended on an API error).
 
 #### Scenario: Round finished
 - **GIVEN** the applier of run dir D wrote a valid `done` report for round 1
@@ -229,8 +234,8 @@ For a run whose applier records its turn state, only a turn state of the current
 - **THEN** it prints `status` `cancelled`
 
 #### Scenario: Run without turn-state hooks
-- **GIVEN** a codex applier, or a claude run started by an agk without turn-state hooks
-- **WHEN** its turn ends without a report
+- **GIVEN** a claude run started by an agk without turn-state hooks, whose status shows its turn over (`completed` or `idle`), or a codex applier whose status is `completed`
+- **WHEN** its turn ended without a report
 - **THEN** `agk apply wait D` prints `needs-human` with `reason` `no-report` at once
 
 #### Scenario: Turn failed on an API error
@@ -595,3 +600,21 @@ The applier rules of every harness SHALL tell the applier to stop at once with a
 - **GIVEN** the pi applier of D is mid-turn
 - **WHEN** the agent runs `agk apply send --fresh D note.md --timeout 30` and the turn does not end within 30 seconds
 - **THEN** nothing is typed into the companion, no new round is recorded, no `fresh` marker is written and the command exits 1 saying the applier is busy
+
+### Requirement: Codex applier idle confirmed by its screen
+For a codex applier whose current round has no report file, an `idle` agent status SHALL count as the end of its turn only when the companion's screen confirms it: two reads taken one poll interval (5 s) apart are identical, and their last lines show neither a codex dialog (to confirm, submit an answer or allow a command) nor codex's working indicator (`esc to interrupt`). While the status stays `idle` and the screen does not confirm it, `agk apply wait` SHALL keep waiting, reading the screen once per poll interval, until the report appears, the status changes, the screen confirms the turn end, the companion is gone or the timeout passes. A timeout SHALL print `running`. When the screen cannot be read, the `idle` status SHALL count as the end of the turn, as before. A `completed` or `blocked` status SHALL decide at once, without reading the screen. Claude and pi appliers SHALL keep their rules.
+
+#### Scenario: Idle in the middle of a codex turn
+- **GIVEN** apply run D with a codex applier whose status turns from `active` to `idle` while it is still working, whose screen changes between reads, and whose round 1 has no `report.json`
+- **WHEN** the agent runs `agk apply wait D` and the applier later writes a valid `done` report
+- **THEN** the wait does not print `needs-human`, and prints `done` for round 1 once the report is written
+
+#### Scenario: Codex turn ended with a question, then visited
+- **GIVEN** a codex applier whose turn ended with a question (status `completed`, then `idle`), no `report.json`, and a screen that does not change and shows no dialog and no working indicator
+- **WHEN** the agent runs `agk apply wait D`
+- **THEN** it prints `needs-human` with `reason` `no-report` within about two poll intervals
+
+#### Scenario: Screen cannot be read
+- **GIVEN** a codex applier with status `idle`, no `report.json`, and a screen read that fails
+- **WHEN** the agent runs `agk apply wait D`
+- **THEN** it prints `needs-human` with `reason` `no-report`

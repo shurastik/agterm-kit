@@ -3,6 +3,7 @@ package setup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -171,6 +172,151 @@ func TestLinksLegacyLinkRemoved(t *testing.T) {
 	acts, _ := planLinks(e.cfg())
 	if a := find(t, acts, legacy); a.Kind != KindRemove {
 		t.Fatalf("%+v, want remove", a)
+	}
+}
+
+// piSetUp creates ~/.pi/agent and returns it.
+func piSetUp(t *testing.T, e *linkEnv) string {
+	t.Helper()
+	return mkdir(t, e.home, ".pi", "agent")
+}
+
+func countPath(acts []Action, path string) int {
+	n := 0
+	for _, a := range acts {
+		if a.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func TestLinksPiFirstSetup(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	acts, err := planLinks(e.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := find(t, acts, filepath.Join(e.home, ".agents", "skills", "agk-review"))
+	if a.Kind != KindCreate || a.Target != filepath.Join(e.skills, "agk-review") {
+		t.Fatalf("%+v, want create -> %s", a, filepath.Join(e.skills, "agk-review"))
+	}
+	for _, a := range acts {
+		if strings.HasPrefix(a.Path, filepath.Join(e.home, ".pi")+string(os.PathSeparator)) {
+			t.Errorf("action under ~/.pi/agent: %+v", a)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.home, ".agents")); !os.IsNotExist(err) {
+		t.Errorf("planning created ~/.agents: %v", err)
+	}
+}
+
+func TestLinksPiNotSetUpSkipped(t *testing.T) {
+	e := newLinkEnv(t)
+	acts, err := planLinks(e.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := find(t, acts, filepath.Join(e.home, ".pi", "agent"))
+	if a.Kind != KindSkip || !strings.Contains(a.Detail, "pi") {
+		t.Fatalf("%+v, want skip naming pi", a)
+	}
+	for _, a := range acts {
+		if strings.HasPrefix(a.Path, filepath.Join(e.home, ".agents")+string(os.PathSeparator)) || a.Path == filepath.Join(e.home, ".agents") {
+			t.Errorf("action under ~/.agents for a machine without pi: %+v", a)
+		}
+	}
+	find(t, acts, filepath.Join(e.home, ".claude", "skills", "agk-review"))
+	find(t, acts, filepath.Join(e.home, ".codex", "skills", "agk-review"))
+}
+
+func TestLinksPiCustomConfigDir(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"absolute", ""}, // filled below: absolute path
+		{"tilde", "~/custom-pi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLinkEnv(t)
+			custom := mkdir(t, e.home, "custom-pi")
+			if tc.value == "" {
+				tc.value = custom
+			}
+			e.vars["PI_CODING_AGENT_DIR"] = tc.value
+			acts, err := planLinks(e.cfg())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := find(t, acts, filepath.Join(e.home, ".agents", "skills", "agk-review"))
+			if a.Kind != KindCreate {
+				t.Fatalf("%+v, want create in ~/.agents/skills", a)
+			}
+			for _, a := range acts {
+				if strings.HasPrefix(a.Path, custom+string(os.PathSeparator)) {
+					t.Errorf("action under custom pi dir: %+v", a)
+				}
+			}
+			if hasPath(acts, filepath.Join(e.home, ".pi", "agent")) {
+				t.Errorf("default ~/.pi/agent planned: %+v", acts)
+			}
+		})
+	}
+}
+
+func TestLinksPiConflictOnRealDir(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	conflict := mkdir(t, e.home, ".agents", "skills", "agk-review")
+	acts, err := planLinks(e.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := find(t, acts, conflict)
+	if a.Kind != KindConflict || !a.Failed() {
+		t.Fatalf("%+v, want failed conflict", a)
+	}
+	if a := find(t, acts, filepath.Join(e.home, ".codex", "skills", "agk-review")); a.Kind != KindCreate {
+		t.Errorf("other links not planned: %+v", a)
+	}
+}
+
+func TestLinksPiStaleRemovedUnrelatedUntouched(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	stale := filepath.Join(e.home, ".agents", "skills", "agk-old")
+	symlink(t, filepath.Join(e.skills, "agk-old"), stale)
+	agterm := mkdir(t, e.home, ".agents", "skills", "agterm")
+	acts, err := planLinks(e.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := find(t, acts, stale); a.Kind != KindRemove {
+		t.Fatalf("%+v, want remove", a)
+	}
+	if hasPath(acts, agterm) {
+		t.Fatalf("unrelated dir has an action: %+v", acts)
+	}
+}
+
+func TestLinksPiSharesClaudeSkillsDir(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	shared := mkdir(t, e.home, ".agents", "skills")
+	symlink(t, shared, filepath.Join(e.home, ".claude", "skills"))
+	acts, err := planLinks(e.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countPath(acts, filepath.Join(shared, "agk-review")); n != 0 {
+		// links are planned through the first agent's path, not the physical dir
+		t.Fatalf("link planned %d times through shared dir: %+v", n, acts)
+	}
+	if n := countPath(acts, filepath.Join(e.home, ".claude", "skills", "agk-review")); n != 1 {
+		t.Fatalf("link planned %d times: %+v", n, acts)
+	}
+	a := find(t, acts, shared)
+	if a.Kind != KindSkip || !strings.Contains(a.Detail, "Claude Code") {
+		t.Fatalf("%+v, want pi skipped for sharing Claude Code", a)
 	}
 }
 

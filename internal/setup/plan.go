@@ -63,7 +63,7 @@ type Config struct {
 	IsExec    func(string) bool
 }
 
-type agent struct{ name, dir string }
+type agent struct{ name, dir, skills string }
 
 func (c Config) agents() []agent {
 	dir := func(env, def string) string {
@@ -72,9 +72,25 @@ func (c Config) agents() []agent {
 		}
 		return filepath.Join(c.Home, def)
 	}
+	piDir := func() string {
+		v := c.Getenv("PI_CODING_AGENT_DIR")
+		if v == "" {
+			return filepath.Join(c.Home, ".pi", "agent")
+		}
+		if v == "~" {
+			return c.Home
+		}
+		if strings.HasPrefix(v, "~/") {
+			return filepath.Join(c.Home, v[2:])
+		}
+		return v
+	}()
+	claude := dir("CLAUDE_CONFIG_DIR", ".claude")
+	codex := dir("CODEX_HOME", ".codex")
 	return []agent{
-		{"Claude Code", dir("CLAUDE_CONFIG_DIR", ".claude")},
-		{"Codex", dir("CODEX_HOME", ".codex")},
+		{"Claude Code", claude, filepath.Join(claude, "skills")},
+		{"Codex", codex, filepath.Join(codex, "skills")},
+		{"pi", piDir, filepath.Join(c.Home, ".agents", "skills")},
 	}
 }
 
@@ -120,8 +136,8 @@ func planLinks(c Config) ([]Action, error) {
 			acts = append(acts, Action{Kind: KindSkip, Path: ag.dir, Detail: ag.name + " is not set up"})
 			continue
 		}
-		skillsDir := filepath.Join(ag.dir, "skills")
-		if real, err := filepath.EvalSymlinks(skillsDir); err == nil {
+		skillsDir := ag.skills
+		if real, err := physicalPath(skillsDir); err == nil {
 			if other, ok := planned[real]; ok {
 				acts = append(acts, Action{Kind: KindSkip, Path: skillsDir, Detail: "same skills directory as " + other})
 				continue
@@ -140,6 +156,32 @@ func planLinks(c Config) ([]Action, error) {
 	return acts, nil
 }
 
+// physicalPath is the symlink-free form of path, for a path that may not
+// exist yet: follow symlinks at the path, resolve with EvalSymlinks when the
+// result exists, and otherwise join the base name to the physical path of the
+// parent, found the same way. An error (a symlink loop) means the caller
+// cannot tell whether two skills directories are shared.
+func physicalPath(path string) (string, error) {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real, nil
+	}
+	followed, err := followLinks(path)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(followed); err == nil {
+		if real, err := filepath.EvalSymlinks(followed); err == nil {
+			return real, nil
+		}
+	}
+	if parent := filepath.Dir(followed); parent != followed {
+		if realParent, err := physicalPath(parent); err == nil {
+			return filepath.Join(realParent, filepath.Base(followed)), nil
+		}
+	}
+	return "", fmt.Errorf("%s: cannot resolve physical path", path)
+}
+
 // checkSource refuses a skills dir that is an agent's own skills directory
 // (directly or through symlinks): linking it into itself makes self-loops.
 func (c Config) checkSource() error {
@@ -149,7 +191,10 @@ func (c Config) checkSource() error {
 	}
 	agentDirs := map[string]string{} // physical skills dir -> agent name
 	for _, ag := range c.agents() {
-		if dst, err := filepath.EvalSymlinks(filepath.Join(ag.dir, "skills")); err == nil {
+		if !isDir(ag.dir) {
+			continue // not set up: its skills directory need not exist, and ~/.agents/skills may be a source
+		}
+		if dst, err := filepath.EvalSymlinks(ag.skills); err == nil {
 			agentDirs[dst] = ag.name
 		}
 	}

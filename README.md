@@ -95,8 +95,9 @@ before.
   `--no-daemon`, which that release introduced, and an older codex exits on the unknown flag.
 - [`revdiff`](https://github.com/umputun/revdiff), optional: `/agk-propose` uses it for your pass
   over the plan and skips that step without it.
-- [`pi`](https://pi.dev) (the pi coding agent, `@earendil-works/pi-coding-agent`), optional: only for
-  a [pi applier](#the-pi-applier) on a local model. agk was built and checked against pi 1.8.0.
+- [`pi`](https://pi.dev) (the pi coding agent, `@earendil-works/pi-coding-agent`), optional: for a
+  [pi applier](#the-pi-applier) on a local model and for linking the `agk-*` skills for a pi main
+  session into `~/.agents/skills`. agk was built and checked against pi 1.8.0.
 
 `agk setup` checks these. `git`, `codex`, `claude` and `openspec` are required: when one is missing
 `agk setup` exits 1, after it has already linked the skills. `agtermctl`, `revdiff` and `pi` are
@@ -114,14 +115,18 @@ agk setup
 
 `agk setup` is machine-level and idempotent; it never touches the repository you run it in. It:
 
-- links every `agk-*` skill into `~/.claude/skills` (`$CLAUDE_CONFIG_DIR/skills`) and
-  `~/.codex/skills` (`$CODEX_HOME/skills`); an agent whose config directory does not exist is
+- links every `agk-*` skill into `~/.claude/skills` (`$CLAUDE_CONFIG_DIR/skills`),
+  `~/.codex/skills` (`$CODEX_HOME/skills`) and `~/.agents/skills` (pi, when
+  `$PI_CODING_AGENT_DIR` or `~/.pi/agent` exists); an agent whose config directory does not exist is
   skipped, and a real file or directory in the way is reported as a conflict (exit 1), never
   replaced;
 - removes `agk-*` links whose skill is no longer shipped, and the legacy `agterm-codex-review` link;
 - adds `.agk/` to your global git ignore file (`core.excludesFile`, else
   `$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`), keeping its other lines;
 - reports which dependencies it found.
+
+In pi a skill runs as `/skill:agk-review`; the skill texts are written for Claude Code and Codex
+main sessions.
 
 `agk setup --dry-run` prints those actions and changes nothing. Rerun `agk setup` after every
 `brew upgrade agk`, because the skills ship with the release. `agk version` prints the installed

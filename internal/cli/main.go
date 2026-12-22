@@ -78,8 +78,9 @@ Usage:
                                   flag, .agk.toml in the repo root, ~/.config/agk/config.toml
                                   ($XDG_CONFIG_HOME/agk/config.toml), or default.
   agk setup [--skills-dir DIR] [--dry-run]
-                                  Link the agk-* skills for Claude Code and Codex, add .agk/ to the
-                                  global git ignore, check dependencies. Rerun after every upgrade.
+                                  Link the agk-* skills for Claude Code, Codex and pi (~/.agents/skills),
+                                  add .agk/ to the global git ignore, check dependencies. Rerun after
+                                  every upgrade.
   agk version                     Print the agk version.
 
 Exit codes: 0 ok, 1 error (2 and 3 are reserved).

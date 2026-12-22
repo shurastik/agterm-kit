@@ -51,7 +51,14 @@ func Apply(acts []Action) error {
 // putLink points link at target by renaming a fresh symlink over it, so the
 // link is never missing while it is replaced.
 func putLink(link, target string) error {
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+	// Create the physical directory, so a dangling skills-directory symlink
+	// (e.g. ~/.claude/skills -> ~/.agents/skills) gets its target created
+	// and stays a symlink; the link itself is still written through link.
+	dir, err := followLinks(filepath.Dir(link))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(link); err == nil && fi.Mode()&fs.ModeSymlink == 0 {

@@ -28,6 +28,97 @@ func applyPlan(t *testing.T, c Config) []Action {
 	return acts
 }
 
+func TestApplyPiSecondPlanAllOK(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	applyPlan(t, fullCfg(e))
+	if got, _ := os.Readlink(filepath.Join(e.home, ".agents", "skills", "agk-review")); got != filepath.Join(e.skills, "agk-review") {
+		t.Fatalf("pi link = %q", got)
+	}
+	acts, err := Plan(fullCfg(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := find(t, acts, filepath.Join(e.home, ".agents", "skills", "agk-review")); a.Kind != KindOK {
+		t.Fatalf("%+v, want ok", a)
+	}
+	for _, a := range acts {
+		if a.Mutates() || a.Failed() {
+			t.Errorf("second plan not clean: %+v", a)
+		}
+	}
+}
+
+func TestApplyPiSharedSkillsDirBeforeTargetExists(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	shared := filepath.Join(e.home, ".agents", "skills") // does not exist yet
+	claudeSkills := filepath.Join(e.home, ".claude", "skills")
+	symlink(t, shared, claudeSkills)
+	c := fullCfg(e)
+	acts, err := Plan(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, n := range func() map[string]int {
+		m := map[string]int{}
+		for _, a := range acts {
+			m[a.Path]++
+		}
+		return m
+	}() {
+		if n > 1 {
+			t.Errorf("%s planned %d times: %+v", p, n, acts)
+		}
+	}
+	a := find(t, acts, shared)
+	if a.Kind != KindSkip || !strings.Contains(a.Detail, "Claude Code") {
+		t.Fatalf("%+v, want pi skipped for sharing Claude Code", a)
+	}
+	if err := Apply(acts); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if fi, err := os.Lstat(claudeSkills); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.claude/skills no longer a symlink: %v %v", fi, err)
+	}
+	if got, _ := os.Readlink(shared + "/agk-review"); got != filepath.Join(e.skills, "agk-review") {
+		t.Fatalf("link in ~/.agents/skills = %q", got)
+	}
+	if got, _ := os.Readlink(claudeSkills + "/agk-review"); got != filepath.Join(e.skills, "agk-review") {
+		t.Fatalf("link via ~/.claude/skills = %q", got)
+	}
+}
+
+func TestPlanRejectsSharedSkillsDirAsSourceWithPi(t *testing.T) {
+	e := newLinkEnv(t)
+	piSetUp(t, e)
+	c := fullCfg(e)
+	applyPlan(t, c)
+	installed := filepath.Join(e.home, ".agents", "skills", "agk-review")
+	c.SkillsDir = filepath.Join(e.home, ".agents", "skills")
+	if _, err := Plan(c); err == nil || !strings.Contains(err.Error(), "agent skills directory") {
+		t.Fatalf("err = %v, want agent skills directory", err)
+	}
+	if got, _ := os.Readlink(installed); got != filepath.Join(e.skills, "agk-review") {
+		t.Fatalf("installed link changed: %q", got)
+	}
+}
+
+func TestPlanAcceptsSharedSkillsDirAsSourceWithoutPi(t *testing.T) {
+	e := newLinkEnv(t) // no ~/.pi/agent: pi is not set up
+	src := mkdir(t, e.home, ".agents", "skills", "agk-review")
+	touch(t, filepath.Join(src, "SKILL.md"))
+	c := fullCfg(e)
+	c.SkillsDir = filepath.Join(e.home, ".agents", "skills")
+	acts, err := Plan(c)
+	if err != nil {
+		t.Fatalf("err = %v, want ~/.agents/skills accepted as source without pi", err)
+	}
+	if a := find(t, acts, filepath.Join(e.home, ".claude", "skills", "agk-review")); a.Kind != KindCreate || a.Target != src {
+		t.Fatalf("%+v, want create -> %s", a, src)
+	}
+}
+
 func TestApplyCreatesAbsoluteLinksAndIgnore(t *testing.T) {
 	e := newLinkEnv(t)
 	applyPlan(t, fullCfg(e))

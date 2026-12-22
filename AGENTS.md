@@ -133,7 +133,7 @@ decisions and stops before `/agk-archive`).
 | `internal/termsafe/` | Keeps untrusted model output from driving a terminal: control characters and bidi overrides become visible escapes |
 | `internal/buildinfo/` | `Version`, stamped with `-ldflags -X` at release |
 | `assets/` | Embedded files: review schema and prompts (incl. the fix-up prompt), applier prompts and rules, claude deny settings, reviewer tool list, pi status extension |
-| `skills/` | Agent skills (`agk-*`) telling Claude Code and Codex how to use `agk`; shipped as `share/agk/skills/` |
+| `skills/` | Agent skills (`agk-*`) telling Claude Code, Codex and pi how to use `agk`; shipped as `share/agk/skills/` |
 | `packaging/` | Homebrew formula template rendered into the `shurastik/homebrew-tap` repo |
 | `scripts/` | `release.sh`: tag a version and bump the tap formula; `eval-skills.sh`: run the skill evals |
 | `evals/` | Eval suite of the four workflow skills (`agk-propose`, `agk-explore`, `agk-archive`, `agk-autopilot`) for `claude plugin eval`: cases, per-case plugins, stand-in `agk` (review rounds, applier rounds, worktree commands)/`revdiff`, stub skills (see `evals/README.md`) |

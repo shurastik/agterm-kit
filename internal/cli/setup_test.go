@@ -57,6 +57,36 @@ func (s *setupHarness) link(agent string) string {
 	return filepath.Join(s.home, agent, "skills", "agk-review")
 }
 
+func TestSetupLinksPiWhenSetUp(t *testing.T) {
+	s := newSetupHarness(t)
+	if err := os.MkdirAll(filepath.Join(s.home, ".pi", "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := s.run(); code != ExitOK {
+		t.Fatalf("exit %d: %s%s", code, s.out, s.err)
+	}
+	if got, _ := os.Readlink(filepath.Join(s.home, ".agents", "skills", "agk-review")); got != filepath.Join(s.skills, "agk-review") {
+		t.Errorf("pi link = %q", got)
+	}
+	if !strings.Contains(s.out.String(), "~/.agents/skills/agk-review") {
+		t.Errorf("output missing pi link:\n%s", s.out)
+	}
+}
+
+func TestSetupSkipsPiWhenNotSetUp(t *testing.T) {
+	s := newSetupHarness(t)
+	if code := s.run(); code != ExitOK {
+		t.Fatalf("exit %d: %s%s", code, s.out, s.err)
+	}
+	out := s.out.String()
+	if !strings.Contains(out, "skip") || !strings.Contains(out, "~/.pi/agent") {
+		t.Errorf("output missing pi skip line:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(s.home, ".agents")); !os.IsNotExist(err) {
+		t.Errorf("~/.agents created without pi: %v", err)
+	}
+}
+
 func TestSetupLinksAndIgnore(t *testing.T) {
 	s := newSetupHarness(t)
 	if code := s.run(); code != ExitOK {

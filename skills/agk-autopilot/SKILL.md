@@ -93,7 +93,7 @@ never stops or changes the run.
 - `--autopilot` on every `agk review start` and `agk apply start` (see **Overrides**). Their
   `agk apply wait`, `agk review wait` and `send` commands then refresh the line while they wait.
 - `agk autopilot off` on **every exit**, as the last `agk` command before the final report: on the
-  finished path after closing the reviewers (step 6), and on every stop (see **Stops**).
+  finished path after closing the applier and the reviewers (step 6), and on every stop (see **Stops**).
 - A `needs-human` you wait on again is not an exit: the mark stays on while you tell the user and
   wait again.
 
@@ -350,9 +350,11 @@ Every extra round counts toward the code reviewer's limit of 5.
 
 ## 6. Close and report
 
-Close both reviewers; their rounds stay on disk, which `agk review fresh` and `/agk-archive` read:
+Close the applier and both reviewers; their rounds stay on disk, which `agk review fresh` and
+`/agk-archive` read:
 
 ```bash
+agk apply close <apply dir>
 agk review close <code reviewer dir>
 agk review close <plan reviewer dir>      # whichever plan reviewer is open, if any
 ```
@@ -363,9 +365,10 @@ Then turn the mark off, the last `agk` command of the run:
 agk autopilot off
 ```
 
-Leave the applier open: the user can still send it notes before `/agk-archive` closes it. Close
-nothing else, and never archive, commit, push or run `agk finish`. The applier and the reviewers
-keep their `🤖` name and purple icon until they are closed.
+The applier is not needed after a clean verify: nothing is left to send to it, and the last code
+review still covers the current files. A failed close is reported and does not stop the run:
+`/agk-archive` closes what is still open. Close no companion of another run, and never archive,
+commit, push or run `agk finish`.
 
 ## Final report
 
@@ -387,7 +390,8 @@ End every run, finished or stopped, with a report in chat (not a file), after `a
 
 ## Stops
 
-A stopped run closes nothing: the user continues from the open companions. Run `agk autopilot
+A stopped run closes nothing: the user continues from the open companions, which keep their
+`🤖` name and purple icon. Run `agk autopilot
 off` first (the line must not claim an autopilot that has stopped), then report as above, and:
 
 - `cancelled` (a companion was closed): start no new reviewer or applier; say which one was closed.

@@ -3,7 +3,7 @@ name: agk-apply
 description: >
   Run the applier, an autonomous agent (claude by default, or codex) that implements an OpenSpec
   change in a visible agterm companion, with the `agk` CLI: start it, wait for its round report,
-  send it review findings or user notes for the next round, close it when the loop is over. Use
+  send it review findings or user notes for the next round, close it once verify passed. Use
   when an OpenSpec change is ready to implement and the work should run in a separate agent next to
   this session, and to hand findings to a running applier. Triggers: start the applier, agk apply,
   implement the change in a companion, send the findings to the applier.
@@ -126,10 +126,18 @@ in.
    headless round (no `started` field) goes straight to step 2.
    Refusals (exit 1): the applier is busy, waits for a permission answer, or is gone.
 
-4. **Close** once the work is accepted (review approved, user satisfied):
+4. **Close** without asking right after verify reported 0 CRITICAL and no WARNING left to fix, with
+   nothing left to send to the applier and `agk review fresh` answering `"fresh": true` for the
+   approving review run:
    ```bash
    agk apply close <dir>
    ```
+   Do not close on the review approve alone: verify may still report a CRITICAL that needs the
+   applier, which then stays open and receives the issue with `agk apply send`. Do not close
+   when `/agk-archive` runs verify as its own gate: that skill closes the applier after the
+   archive succeeded. The user's word to close earlier or to keep it open wins. After the close,
+   `agk apply start` refuses a change whose tasks are all done, so a later problem is fixed in the
+   main session and goes through code review and verify again.
 
 ## Rules
 

@@ -52,10 +52,11 @@ The loop, with the agent skills driving it:
 3. `agk review start` reviews the diff in the reviewer companion; `agk review wait` returns the
    findings.
 4. Findings go to the applier with `agk apply send` for the next round, then `agk review send`
-   re-reviews in the same reviewer session. Repeat until the review approves.
+   re-reviews in the same reviewer session. Repeat until the review approves, then verify. The
+   applier is closed once verify passed.
 5. `/agk-archive` archives the change once the last review approved the code as it is now
    (`agk review fresh` says whether it still is) and verify passed after it, then closes the
-   change's applier and reviewer companions. In worktree mode (see below) it first commits the code
+   change's companions that are still open. In worktree mode (see below) it first commits the code
    and runs `agk sync` so the gates check the rebased code, syncs again before archiving, commits the
    archive and runs `agk finish`; in the main checkout it never commits. Without the skill,
    `agk apply close` and `agk review close` end the workers.
@@ -315,6 +316,8 @@ and replaces every point where they would ask you:
    the applier, and the diff is re-reviewed in the same reviewer session until a round approves.
 5. `openspec-verify-change` runs until it reports 0 CRITICAL; after each approve and after each
    verify, `agk review fresh` checks that the approved code is still the current code.
+6. The applier is closed once verify passed, together with the reviewers; `/agk-archive` closes
+   the companions that are still open.
 
 It stops there, with a report in chat, and names `/agk-archive <change>` as the only next step. It
 never archives, commits, pushes or runs `agk finish`. In worktree mode (see below) the plan commit
@@ -352,8 +355,7 @@ you), when you closed a companion (`cancelled`), when an `agk` command fails, or
 runs past its limit: at most 5 rounds in one plan reviewer and 5 in one code reviewer. A stopped run
 closes nothing, so you continue from the open companions.
 
-**Closing.** A finished run closes both reviewers and leaves the applier open, so you can still send
-it notes before `/agk-archive` closes it.
+**Closing.** A finished run closes the applier and both reviewers.
 
 Invoke it by name only; a plain request to build something never starts it.
 

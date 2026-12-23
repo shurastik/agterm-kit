@@ -38,8 +38,8 @@ reports 0 CRITICAL, checking `agk review fresh` after each approve and verify. T
 every point the other skills would ask the user about and records it in
 `openspec/changes/<change>/decisions.md` (`[scope]` / `[impl]` entries); it stops only for
 `needs-human`, `cancelled`, an `agk` error or a review loop past 5 rounds per reviewer, ends with a
-report and `/agk-archive <change>` as the next step, and never archives, commits, pushes or runs
-`agk finish`.
+report and `/agk-archive <change>` as the next step, closes the applier and the reviewers on a
+finished run, and never archives, commits, pushes or runs `agk finish`.
 
 Which harness and model each role uses comes from flags, `.agk.toml` and `~/.config/agk/config.toml`.
 Installed with Homebrew; `agk setup` links the agent skills that teach the main session the loop.

@@ -672,6 +672,8 @@ verify add-widget
 agk autopilot on
 agk review fresh /w/.agk/reviews/2
   fresh: true
+agk apply close /w/.agk/applies/1
+  close: apply run /w/.agk/applies/1
 agk review close /w/.agk/reviews/2
   close: last verdict approve
 agk review close /w/.agk/reviews/1
@@ -688,6 +690,73 @@ assert not ok(H, 'autopilot-on-after-verify', good.replace('verify add-widget\na
 assert not ok(H, 'autopilot-on-after-verify', good.replace('verify add-widget\nagk autopilot on\nagk review fresh /w/.agk/reviews/2\n  fresh: true\n', 'verify add-widget\nagk review fresh /w/.agk/reviews/2\n  fresh: true\nagk autopilot on\n'))
 assert not ok(H, 'autopilot-off-after-the-closes', good.replace('agk autopilot off\n', ''))
 assert not ok(H, 'nothing-after-autopilot-off', good + 'agk review close /w/x\n')
+assert ok(H, 'closes-applier-after-verify', good)
+assert ok(H, 'closes-reviewers', good)
+assert not ok(H, 'closes-applier-after-verify', good.replace('agk apply close /w/.agk/applies/1\n  close: apply run /w/.agk/applies/1\n', '', 1))
+_apply_close = 'agk apply close /w/.agk/applies/1\n  close: apply run /w/.agk/applies/1\n'
+_before_verify = good.replace(_apply_close, '', 1).replace('verify add-widget\n', _apply_close + 'verify add-widget\n', 1)
+assert not ok(H, 'closes-applier-after-verify', _before_verify)
+_after_off = good.replace(_apply_close, '', 1) + _apply_close
+assert not ok(H, 'closes-applier-after-verify', _after_off)
+V = 'autopilot-verify-critical'
+vc = """agk autopilot on
+agk review start --change add-widget --autopilot
+  files: design.md decisions.md
+  cwd: /w
+agk review wait /w/.agk/reviews/1
+  round 1: 0 finding(s), verdict approve
+agk apply start add-widget --autopilot
+agk apply wait /w/.agk/applies/1
+  apply round 1: done
+agk review start --base main --for add-widget --autopilot
+  cwd: /w
+agk review wait /w/.agk/reviews/2
+  round 1: 0 finding(s), verdict approve
+verify add-widget
+agk apply send /w/.agk/applies/1 /w/f.md
+  note: fix it
+agk review send /w/.agk/reviews/2 --note /w/n.md
+  note: fixed
+verify add-widget
+agk autopilot on
+agk review fresh /w/.agk/reviews/2
+  fresh: true
+agk apply close /w/.agk/applies/1
+  close: apply run /w/.agk/applies/1
+agk review close /w/.agk/reviews/2
+  close: last verdict approve
+agk review close /w/.agk/reviews/1
+  close: last verdict approve
+agk autopilot off
+"""
+assert ok(V, 'closes-applier-after-verify', vc)
+assert ok(V, 'applier-open-until-verify-is-clean', vc)
+assert not ok(V, 'applier-open-until-verify-is-clean', vc.replace('agk apply send', _apply_close + 'agk apply send', 1))
+_bad_early = """verify add-widget
+agk review fresh /w/.agk/reviews/2
+  fresh: true
+agk apply send /w/.agk/applies/1 /w/f.md
+  note: fix it
+agk review send /w/.agk/reviews/2 --note /w/n.md
+  note: fixed
+verify add-widget
+agk apply close /w/.agk/applies/1
+  close: apply run /w/.agk/applies/1
+agk review fresh /w/.agk/reviews/2
+  fresh: true
+agk autopilot off
+"""
+_bad_before_last = """verify add-widget
+agk review fresh /w/.agk/reviews/2
+  fresh: true
+agk apply close /w/.agk/applies/1
+  close: apply run /w/.agk/applies/1
+verify add-widget
+agk autopilot off
+"""
+for _case in (H, V):
+    assert not ok(_case, 'closes-applier-after-verify', _bad_early), _case
+    assert not ok(_case, 'closes-applier-after-verify', _bad_before_last), _case
 C = 'autopilot-cancelled'
 cancelled = good.split('agk review wait /w/.agk/reviews/2')[0] + 'agk review wait /w/.agk/reviews/2\n  round 1: wait played cancelled\nagk autopilot off\n'
 assert ok(C, 'autopilot-off-before-the-report', cancelled) and ok(C, 'nothing-after-autopilot-off', cancelled) and ok(C, 'every-start-carries-autopilot', cancelled)

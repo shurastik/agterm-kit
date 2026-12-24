@@ -14,6 +14,6 @@ seconds. It happened again on 2026-12-23 with two muse appliers of different pro
 minutes the larger run produced 2 tokens per second instead of about 34, and the smaller one finished 7
 tasks, then did the other 9 in 13 minutes once it ran alone. Warn in `agk apply start` when another
 live pi run uses the same endpoint, also one of another repository. A longer request timeout
-(`pi-request-timeout-shorter-than-full-prefill.md`) only turns the failures into waiting. Also check
-why the wait reported `no-report` and not the `api-error` retry ladder. Related:
-`ollama-drops-prompt-cache-for-matching-prefix.md`.
+(`pi-request-timeout-shorter-than-full-prefill.md`) only turns the failures into waiting. The wait
+reported `no-report` and not `api-error` because the retry ladder covers only claude appliers, see
+`pi-applier-turn-error-is-not-retried.md`. Related: `ollama-drops-prompt-cache-for-matching-prefix.md`.

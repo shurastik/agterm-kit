@@ -125,7 +125,7 @@ The skill SHALL run at most 5 rounds in one plan reviewer and at most 5 rounds i
 - **THEN** it runs no sixth round, stops, and reports the open findings and the decisions so far
 
 ### Requirement: Human-only stops
-The skill SHALL turn to the user only when a worker needs a human (`needs-human`, a `started: false` start or send), when a companion was closed (`cancelled`), or on a round limit. On `needs-human` it SHALL tell the user and wait again; on `cancelled` it SHALL stop with the report. Waiting again SHALL mean starting the same wait command in the background before the skill ends its turn, every time, however often the same `needs-human` came back: the skill SHALL NOT end a turn on `needs-human` without a wait in flight, and SHALL NOT decide that waiting is pointless. A wait that returns `running` (a timeout, `reason` `background` or `retry`) SHALL also be started again without asking.
+The skill SHALL turn to the user only when a worker needs a human (`needs-human`, a `started: false` start or send), when a companion was closed (`cancelled`), or on a round limit. On `needs-human` it SHALL tell the user and wait again; on `cancelled` it SHALL stop with the report. Waiting again SHALL mean starting the same wait command in the background before the skill ends its turn, every time, however often the same `needs-human` came back: the skill SHALL NOT end a turn on `needs-human` without a wait in flight, and SHALL NOT decide that waiting is pointless. A wait that returns `running` (a timeout, `reason` `background`, `retry` or `limit`) SHALL also be started again without asking. After `limit` the skill SHALL give the next wait a timeout that ends after `resets_at`.
 
 #### Scenario: Permission prompt in a companion
 - **GIVEN** `agk apply wait` returns `needs-human` with reason `permission`
@@ -146,6 +146,11 @@ The skill SHALL turn to the user only when a worker needs a human (`needs-human`
 - **GIVEN** `agk apply wait` returns `running` with reason `retry`
 - **WHEN** the skill handles it
 - **THEN** it starts the wait again without turning to the user
+
+#### Scenario: Worker stopped by a usage limit
+- **GIVEN** `agk review wait` returns `running` with reason `limit` and `resets_at` three hours ahead
+- **WHEN** the skill handles it
+- **THEN** it starts the wait again in the background with a timeout of more than three hours, without turning to the user
 
 #### Scenario: Companion closed
 - **GIVEN** `agk review wait` returns `cancelled`

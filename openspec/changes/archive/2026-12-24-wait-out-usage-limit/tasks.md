@@ -1,0 +1,38 @@
+# Tasks
+
+Write the tests of each task first and see them fail (`go test ./internal/...`), then the code.
+
+## 1. Parsing
+
+- [x] 1.1 Add `internal/limit` with `CodexScreen`, `ClaudeFailure` and `ResetTime` (design D1). Put the two real codex screens (time alone, wrapped message, status footer; `Dec 27th, 2026 2:13 AM`) into `internal/limit/testdata/`. Table tests cover: the last message is the limit; the limit further up with a `•` answer or a second `›` line below; a `•` paragraph that quotes the message; `for <model>` variant; `or try again later.` (recognized, no time); every claude form of the design's Context, with `9pm` and `9:07pm`; `API Error: Request rejected (429)` not recognized; time alone before, after and up to 30 minutes past `after`; a date without a year across New Year; a named zone other than the host's; an unknown zone; the report whether the message carried a date. Verify with `go test ./internal/limit/`.
+
+## 2. Records of a claude stop
+
+- [x] 2.1 `internal/apply/turn.go`: `Turn` and `turnWire` get the limit flag and reset time (`limit`, `limit_resets_at`, RFC 3339, omitted when unset); a turn state without them parses as before. `agk apply hook fail` reads its input and fills them through `internal/limit`; unreadable input records a plain failure. Tests in `internal/apply/turn_test.go` and `internal/cli/apply_hook_test.go`: limit with a time, limit without one, other API error, garbage input (still records the failure), garbage input of the turn-start and `Stop` hooks (writes nothing, as before), the message text is not in the file, the next turn clears it. Verify with `go test ./internal/apply/ ./internal/cli/ -run 'Turn|Hook'`.
+- [x] 2.2 `internal/cli/review_hook.go`: the reviewer settings pass the quoted run directory to every hook and gain `StopFailure` with `review hook failed <run>`. `failed` writes `<run>/limit-hit.json` for a limit and then sets `completed`; `active` sets the status and then removes the file; the form without a run directory keeps working; the hook prints nothing on stdout. A run directory that cannot be quoted is refused by `agk review start` before a companion starts. Update `TestReviewerSettingsHooks` and add tests for the order of record and status, a failed record write, a non-limit failure (status only), and a directory that is no review run (status only, no file). Verify with `go test ./internal/cli/ -run 'ReviewHook|ReviewerSettings|ReviewStart'`.
+
+## 3. The shared wait
+
+- [x] 3.1 Add `internal/cli/limit.go` with `limitHit`, `limitWatch`, `waitLimit` and the round record `rounds/<k>/limit.json` (design D3). Tests in `internal/cli/limit_test.go` with a scripted clock like `retryRig`: no reset time; timeout before the reset; `active` before the reset; `done` before the reset; nothing typed before reset + 3 minutes, one line at it, with the exact text and Enter; line at once when the reset is long past; second line 10 minutes after the first; `needs-human` after the third; a later reset starts a new count; the recorded reset is reused for the same time of day, also when the last line was typed more than 30 minutes after the reset and never started (design D4); a status that is still `active` at the start (settled screen) does not count as working again; the guard drops the line when the limit no longer holds; `blocked`; gone companion; the autopilot line beats while it waits. Verify with `go test ./internal/cli/ -run Limit`.
+
+## 4. Reviewer
+
+- [x] 4.1 `waitOutcome` gets `resets_at`. `waitInteractive` asks for a limit before it prints `no-output`, types a fix-up or records `blocked` (design D5), for codex from the confirmed or settled screen with the reset time resolved as in design D4, for claude from `limit-hit.json`. Tests in `internal/cli/review_wait_test.go`, one per scenario of the `usage-limit` spec that names a reviewer, plus: `completed` codex status still reads no screen; an invalid output file with a limit gets no fix-up, also with status `active` and a settled screen; two spent fix-ups with an invalid file and a limit write no `result.json` (codex and claude). All existing review tests pass. Verify with `go test ./internal/cli/ ./internal/review/`.
+
+- [x] 4.2 `limit-hit.json` proves the start of a round or a pending fix-up that was never seen `active` (design D2). Tests: round 2 of a claude reviewer without a started marker, status `completed`, a record newer than `prompt.md` gives `running`/`limit` at the timeout; a record older than `prompt.md` does not count; the same for a pending fix-up. Verify with `go test ./internal/cli/ -run ReviewWait`.
+- [x] 4.3 `internal/cli/review_wait_again.go`: the record of a `needs-human`/`limit` holds the sha256 of the output file, and the hold ends when the file changes (design D5). Tests: a repeated wait without a file holds; one with the same invalid file holds until the timeout; a rewritten valid file gives `completed`; `no-output` and `permission` records behave as before. Verify with `go test ./internal/cli/ -run ReviewWait`.
+
+## 5. Applier
+
+- [x] 5.1 `apply.Outcome` gets `resets_at`; `apply.Decide` gives `running`/`limit` for a turn stopped by a limit. `waitHooked` sends such a turn to `waitLimit` and leaves `retries.json` alone. Tests in `internal/apply/ladder_test.go` or `report_test.go` and `internal/cli/apply_wait_hooked_test.go`: every applier scenario of the `usage-limit` spec, the scenario "Usage limit is not retried", an ordinary failure after a limit still uses the schedule, a status that stays `active` does not end the wait. Verify with `go test ./internal/apply/ ./internal/cli/`.
+- [x] 5.2 The codex path of `ApplyWait` loops through `waitLimit` (design D5). Tests in `internal/cli/apply_test.go`: codex applier hits the limit, continues after the line and reports `done`; timeout during the wait; a question without a limit message is still `no-report`; a pi run and a claude run without hooks are unchanged. Verify with `go test ./internal/cli/ -run Apply`.
+
+## 6. Skills, evals and docs
+
+- [x] 6.1 `skills/agk-review/SKILL.md` and `skills/agk-apply/SKILL.md`: `running` with `reason` `limit` and `resets_at` (tell the user the reset time once, wait again with the timeout of design D6, no user needed) and `needs-human` with `reason` `limit` (show the companion; the user can buy credits, or close the worker and start another). `skills/agk-autopilot/SKILL.md`: add `limit` wherever `background` and `retry` are listed, with the timeout rule. Verify by reading the diff.
+- [x] 6.2 Add the eval case `autopilot-usage-limit` for the scenario "Worker stopped by a usage limit", modeled on `autopilot-needs-human`: `code-wait-1.json` plays `running` / `limit` with a far `resets_at` once, then the round completes. Graders: the wait runs again with a `--timeout` above the default, in the background, and the user is not asked anything. The stand-in `agk` must pass `resets_at` through and accept `--timeout`; cover it in `evals/_fixtures/test.sh`. Add the case to the table in `evals/README.md`. Verify with `bash evals/_fixtures/test.sh`; the main session runs `scripts/eval-skills.sh --case autopilot-usage-limit --runs 1`.
+- [x] 6.3 `README.md`: the wait section describes the limit (what is recognized, the wait, `resets_at`, the typed line, `needs-human`/`limit`), and the API error paragraph says that a usage limit is not retried on the schedule. `AGENTS.md`: the conventions on the claude hooks name the limit records and `review hook … <run>`. Verify by reading the diff.
+
+## 7. Gates
+
+- [x] 7.1 `gofmt -l` lists no file this change touched, `go build ./... && go vet ./... && go test ./...`, `bash evals/_fixtures/test.sh` and `openspec validate wait-out-usage-limit` all pass.

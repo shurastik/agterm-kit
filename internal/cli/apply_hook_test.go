@@ -323,7 +323,7 @@ func TestApplyHookFailWithoutATurnWritesNothing(t *testing.T) {
 	runHookAt(t, "fail", t.TempDir(), stopFailureInput, time.Now())
 }
 
-func TestApplyHookFailIgnoresItsInput(t *testing.T) {
+func TestApplyHookFailRecordsOnUnreadableInput(t *testing.T) {
 	dir := hookRunDir(t, 1)
 	runHook(t, "turn", dir, promptInput(kickoffOf(dir, 1)))
 	at := time.Date(2026, 12, 6, 1, 2, 3, 0, time.UTC)
@@ -629,5 +629,63 @@ func TestApplierSettingsCodexOnOllamaHasNone(t *testing.T) {
 	f, err := h.env.applierFiles(dir, config.Worker{Harness: config.Codex, Provider: config.Ollama, Model: "m"})
 	if err != nil || f.Settings != "" || f.Rules != "" {
 		t.Fatalf("files = %+v, %v", f, err)
+	}
+}
+
+// limitInput is a StopFailure input with the given error type and last message.
+func limitInput(errorType, message string) string {
+	b, _ := json.Marshal(map[string]any{"hook_event_name": "StopFailure", "error": errorType, "last_assistant_message": message})
+	return string(b)
+}
+
+func TestApplyHookFailRecordsAUsageLimit(t *testing.T) {
+	at := time.Date(2026, 12, 24, 16, 30, 0, 0, time.UTC)
+	resets := time.Date(2026, 12, 24, 18, 40, 0, 0, time.UTC) // 20:40 in Riga
+	for name, tc := range map[string]struct {
+		input  string
+		limit  bool
+		resets time.Time
+	}{
+		"limit with a time":   {limitInput("rate_limit", "You've hit your 5-hour limit · resets 8:40pm (Europe/Riga)"), true, resets},
+		"limit without one":   {limitInput("rate_limit", "You've hit your limit"), true, time.Time{}},
+		"other 429":           {limitInput("rate_limit", "API Error: Request rejected (429) · resets 8:40pm"), false, time.Time{}},
+		"other error":         {limitInput("server_error", "You've hit your limit · resets 8:40pm"), false, time.Time{}},
+		"input not JSON":      {"garbage", false, time.Time{}},
+		"input of wrong type": {`{"error":5,"last_assistant_message":[]}`, false, time.Time{}},
+	} {
+		dir := hookRunDir(t, 3)
+		runHook(t, "turn", dir, promptInput(kickoffOf(dir, 3)))
+		runHookAt(t, "fail", dir, tc.input, at)
+		got, ok := turnState(t, dir)
+		if !ok || !got.Failed() || got.Round != 3 || got.Limit != tc.limit || !got.LimitResetsAt.Equal(tc.resets) {
+			t.Errorf("%s: turn.json = %+v", name, got)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, apply.TurnFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "hit your") || strings.Contains(string(b), "Europe") {
+			t.Errorf("%s: the message is in turn.json: %s", name, b)
+		}
+		// the next turn clears it
+		runHook(t, "turn", dir, promptInput(kickoffOf(dir, 3)))
+		wantTurn(t, dir, apply.Turn{Round: 3, State: apply.TurnRunning})
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, os.ErrClosed }
+
+func TestApplyHookFailRecordsWhenStdinCannotBeRead(t *testing.T) {
+	dir := hookRunDir(t, 1)
+	runHook(t, "turn", dir, promptInput(kickoffOf(dir, 1)))
+	h := newHarness(t, true)
+	h.env.Stdin = errReader{}
+	if code := h.env.Main(context.Background(), []string{"apply", "hook", "fail", dir}); code != 0 || h.out.Len() != 0 || h.err.Len() != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, h.out, h.err)
+	}
+	if got, _ := turnState(t, dir); !got.Failed() || got.Limit {
+		t.Fatalf("turn.json = %+v", got)
 	}
 }

@@ -135,3 +135,35 @@ func TestParseTurnRejectsBadFailedAt(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnLimitRoundTrip(t *testing.T) {
+	at := time.Date(2026, 12, 24, 16, 30, 0, 0, time.UTC)
+	resets := time.Date(2026, 12, 24, 20, 40, 0, 0, time.FixedZone("", 2*3600))
+	tn := Turn{Round: 3, State: TurnStopped, FailedAt: at, Limit: true, LimitResetsAt: resets}
+	b := tn.Marshal()
+	want := `{"round":3,"state":"stopped","failed_at":"2026-12-24T16:30:00Z","limit":true,"limit_resets_at":"2026-12-24T20:40:00+02:00"}` + "\n"
+	if string(b) != want {
+		t.Fatalf("marshal = %q, want %q", b, want)
+	}
+	got, err := ParseTurn(b)
+	if err != nil || !got.Limit || !got.LimitResetsAt.Equal(resets) || !got.LimitHit() {
+		t.Fatalf("parse = %+v, %v", got, err)
+	}
+	if got.LimitResetsAt.Format(time.RFC3339) != "2026-12-24T20:40:00+02:00" {
+		t.Fatalf("the offset is lost: %v", got.LimitResetsAt)
+	}
+	noTime := Turn{Round: 1, State: TurnStopped, FailedAt: at, Limit: true}
+	if s := string(noTime.Marshal()); s != `{"round":1,"state":"stopped","failed_at":"2026-12-24T16:30:00Z","limit":true}`+"\n" {
+		t.Fatalf("limit without a time = %q", s)
+	}
+	old, err := ParseTurn([]byte(`{"round":1,"state":"stopped","failed_at":"2026-12-24T16:30:00Z"}`))
+	if err != nil || old.Limit || !old.LimitResetsAt.IsZero() || old.LimitHit() || !old.Failed() {
+		t.Fatalf("turn state without a limit = %+v, %v", old, err)
+	}
+	if (Turn{Round: 1, State: TurnRunning, FailedAt: at, Limit: true}).LimitHit() {
+		t.Fatal("a running turn is not stopped by a limit")
+	}
+	if _, err := ParseTurn([]byte(`{"round":1,"state":"stopped","limit_resets_at":"8pm"}`)); err == nil {
+		t.Fatal("a bad reset time must not parse")
+	}
+}

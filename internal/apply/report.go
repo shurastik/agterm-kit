@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/shurastik/agterm-kit/internal/agterm"
 )
@@ -45,9 +46,11 @@ func ParseReport(b []byte) (Report, error) {
 
 // Outcome is what `agk apply wait` prints.
 type Outcome struct {
-	Status   string `json:"status"`
-	Round    int    `json:"round"`
-	Reason   string `json:"reason,omitempty"`
+	Status string `json:"status"`
+	Round  int    `json:"round"`
+	Reason string `json:"reason,omitempty"`
+	// ResetsAt is when the usage limit resets (Reason "limit"), RFC 3339.
+	ResetsAt string `json:"resets_at,omitempty"`
 	Progress string `json:"progress,omitempty"`
 	Summary  string `json:"summary,omitempty"`
 	Problem  string `json:"problem,omitempty"`
@@ -75,6 +78,10 @@ const (
 	ReasonRetry    = "retry"
 	ReasonAPIError = "api-error"
 )
+
+// ReasonLimit marks a running or needs-human outcome of an applier stopped by
+// its subscription's usage limit.
+const ReasonLimit = "limit"
 
 // ReasonCompactionLoop marks the outcome of a round whose pi applier was
 // stopped in a compaction loop (the round holds CompactionLoopFile): needs-human
@@ -129,7 +136,8 @@ func compactionProblem(rule string) string {
 // with work in flight, is not over whatever the status says: it keeps the
 // outcome `running`, with reason "background" for the paused one. A turn that
 // ended on an API error is not a missing report: it is `running` with reason
-// "retry" (agk apply wait retries it).
+// "retry" (agk apply wait retries it), or with reason "limit" when a usage
+// limit stopped it (agk apply wait waits for the reset).
 //
 // loop says round k holds the compaction loop marker and generation is the
 // generation loop marker of round k (nil when there is none): the pi applier
@@ -195,6 +203,12 @@ func Decide(k int, report []byte, status string, waitErr error, turn *Turn, loop
 	}
 	if current != nil && current.Failed() {
 		running.Reason = ReasonRetry
+	}
+	if current != nil && current.LimitHit() {
+		running.Reason = ReasonLimit
+		if !current.LimitResetsAt.IsZero() {
+			running.ResetsAt = current.LimitResetsAt.Format(time.RFC3339)
+		}
 	}
 	switch {
 	case errors.Is(waitErr, agterm.ErrGone):

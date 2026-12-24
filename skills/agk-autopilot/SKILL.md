@@ -71,8 +71,10 @@ These replace every "ask the user", "show the user" and "stop" of the skills thi
   your turn, every time, however often the same `needs-human` comes back: never end a turn on it
   without a wait in flight, and never decide that waiting is pointless (a repeated wait blocks
   until the prompt is answered or the applier moves, so the user can answer while you are idle).
-  A wait that returns `running` (a timeout, `reason` `background` or `retry`) is waited again
-  without asking.
+  A wait that returns `running` (a timeout, `reason` `background`, `retry` or `limit`) is waited
+  again without asking. After `limit` (the worker hit its usage limit; agk waits for the reset and
+  asks it to continue) give the next wait `--timeout` set to the seconds until `resets_at` plus 900,
+  never less than the default (1800 for `agk review wait`, 3600 for `agk apply wait`).
 - **Autopilot mark.** Pass `--autopilot` to every `agk review start` and `agk apply start` of the
   run, in every step (the plan reviewer, the applier, the code reviewer, the worktree plan reviewer
   of **Applier blocked**), so their companions carry the mark and their waits keep the line alive.
@@ -236,8 +238,8 @@ commit can change the plan after the check.
 `needs-human` means the applier waits for the user (a permission or trust prompt, a question) or its
 model endpoint kept failing (`reason` `api-error`): tell the user to look at the applier companion,
 never answer it yourself, and start the same wait again in the background before you end your turn,
-every time it comes back. `running` (a timeout, `background`, `retry`) is waited again without
-asking.
+every time it comes back. `running` (a timeout, `background`, `retry`, `limit`) is waited again
+without asking; after `limit` with the longer `--timeout` of **Human-only stops**.
 
 Run `git status --porcelain -- openspec/changes/<change>` in the checkout the start runs in right
 before and right after `agk apply start`. Only a non-empty before and an empty after means agk

@@ -352,7 +352,7 @@ func (e *Env) ReviewStart(ctx context.Context, args []string) int {
 			return e.errorf("%v", err)
 		}
 		if w.Harness == config.Claude {
-			if err := e.checkReviewerSettings(); err != nil {
+			if err := e.checkReviewerSettings(root); err != nil {
 				return e.errorf("%v", err)
 			}
 			// The reviewer's out path goes into an Edit permission rule.

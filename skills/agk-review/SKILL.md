@@ -57,12 +57,22 @@ companion stays open between rounds; you close it when the loop is over.
        known), then wait again.
      - `permission`: it asks for permission. Ask the user to answer in the companion, then wait
        again.
+     - `limit`: the reviewer is stopped by its subscription's usage limit and agk cannot get it
+       going: the limit message has no readable reset time, or the reviewer is still stopped after
+       the three lines agk typed past the reset (`resets_at` is set when it is known). Tell the user
+       to look at the reviewer companion: they can buy credits or wait and type into it, or you
+       close the reviewer and start another (`--reviewer` with a different one). Then wait again.
      A wait again on a `needs-human` that nothing has changed since does not return at once: it
      blocks until the output file appears, the reviewer works again, a permission prompt opens or
      closes, the companion is gone or the timeout passes, so start it in the background right after
      telling the user.
    - `cancelled`: the user closed the companion. Ask before restarting.
    - `running`: the timeout passed while the round still runs. Tell the user and wait again.
+     With `reason` `limit` (and `resets_at`) the reviewer hit its usage limit and agk waits for the
+     reset; after it agk itself asks the reviewer to continue, so no user is needed. Tell the user
+     the reset time once, and wait again with `--timeout` set to the seconds until `resets_at` plus
+     900, never less than the default 1800: a short timeout costs a turn every time it passes. The
+     wait returns earlier when anything happens.
    - exit 1: agk error on stderr (bad run dir, unreadable outcome); report it.
 
 3. **Act** on `<dir>/rounds/<round>/review.json`:

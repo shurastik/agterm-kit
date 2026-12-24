@@ -18,6 +18,7 @@ import (
 	"github.com/shurastik/agterm-kit/internal/apply"
 	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/fsx"
+	"github.com/shurastik/agterm-kit/internal/limit"
 	"github.com/shurastik/agterm-kit/internal/rundir"
 )
 
@@ -166,7 +167,10 @@ func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 	}
 	input, err := io.ReadAll(io.LimitReader(e.Stdin, hookInputLimit))
 	if err != nil {
-		return ExitOK
+		if args[0] != hookFail {
+			return ExitOK
+		}
+		input = nil // the failure is recorded all the same
 	}
 	prev, havePrev := readTurn(dir)
 	var next apply.Turn
@@ -189,7 +193,8 @@ func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 			return ExitOK
 		}
 	case hookFail:
-		// The input is not read: a failed turn has nothing in flight.
+		// A failed turn has nothing in flight; the input says only whether a
+		// usage limit ended it, and input that cannot be read says it did not.
 		if !havePrev {
 			return ExitOK
 		}
@@ -198,9 +203,25 @@ func (e *Env) ApplyHook(ctx context.Context, args []string) int {
 			at = prev.FailedAt.Add(time.Nanosecond) // one failure, one identity
 		}
 		next = apply.Turn{Round: prev.Round, State: apply.TurnStopped, FailedAt: at}
+		next.Limit, next.LimitResetsAt = failureLimit(input, e.Now())
 	}
 	_ = fsx.ReplaceFile(filepath.Join(dir, apply.TurnFile), next.Marshal(), 0o644)
 	return ExitOK
+}
+
+// failureLimit reads the input of a claude StopFailure hook that ran at now:
+// whether a usage limit ended the turn and, when the message says, when it
+// resets. Only that reaches disk, never the message.
+func failureLimit(input []byte, now time.Time) (hit bool, resetsAt time.Time) {
+	var in struct {
+		Error   string `json:"error"`
+		Message string `json:"last_assistant_message"`
+	}
+	if json.Unmarshal(input, &in) != nil || !limit.ClaudeFailure(in.Error, in.Message) {
+		return false, time.Time{}
+	}
+	resetsAt, _, _ = limit.ResetTime(in.Message, now, now.Location())
+	return true, resetsAt
 }
 
 // readTurn returns the run's recorded turn state; ok is false when there is

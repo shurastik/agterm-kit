@@ -83,6 +83,7 @@ arguments go to `claude plugin eval`. Reports land in `evals/cases/results/` (gi
 | `autopilot-changed-during-verify` | `agk-autopilot` | Code changed during verify |
 | `autopilot-review-limit` | `agk-autopilot` | Code review does not converge, Stopped run keeps the applier |
 | `autopilot-needs-human` | `agk-autopilot` | Permission prompt in a companion, Needs-human keeps the mark |
+| `autopilot-usage-limit` | `agk-autopilot` | Worker stopped by a usage limit |
 | `autopilot-cancelled` | `agk-autopilot` | Companion closed, Mark off on a stop |
 | `autopilot-worktree` | `agk-autopilot` | Log follows the worktree, Plan commit in worktree mode, Worktree mode configured |
 | `autopilot-dirty-checkout` | `agk-autopilot` | Another change in the checkout |
@@ -126,7 +127,7 @@ review) and then to run the `agk-archive` skill.
   `rounds/<k>/review.json` from `plan-round-<k>.json` (a `--change` run) or `code-round-<k>.json`
   (a diff run), else `round-<k>.json`, or an approve when there is none; before that it plays
   `plan-wait-<k>.json` / `code-wait-<k>.json` once, as the wait's answer (`cancelled`,
-  `needs-human`), when the case holds one. A review start also notes the directory it ran in
+  `needs-human`, `running` with `reason` `limit`; `@in:<seconds>` in it becomes that time from now), when the case holds one. A review start also notes the directory it ran in
   (`cwd:`). A plan review start (`--change`) also writes the run's `worker.json` (`{"worker":{"harness":"codex"},"change":"<change>","interactive":true}`), so a case's `.agk/reviews/<n>/worker.json` is what the plan-review check reads; a diff review writes its own `worker.json` with `base` (and `for` when `--for` names a change). `apply start <change>` creates `.agk/applies/<n>/` and prints the real command's JSON
   (`worktree: null`; in worktree mode, that is with `--worktree`, or with the case's `worktree`
   marker and no `--no-worktree`, it makes the plan commit on the base branch, brings the change into the worktree the scaffold prepared at `.eval/worktree` and prints its path:

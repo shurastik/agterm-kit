@@ -99,6 +99,11 @@ in.
      so the fresh session did not help either; tell the user to look at the session and decide:
      close it and restart the change in smaller rounds, or raise `max_context`. `compaction-loop`
      and the repeated `generation-loop` are `blocked` with `fresh` `true`, never `needs-human`.
+     With `reason` `limit` the applier is stopped by its subscription's usage limit and agk cannot
+     get it going: the limit message has no readable reset time, or the applier is still stopped
+     after the three lines agk typed past the reset (`resets_at` is set when it is known). Tell the
+     user to look at the applier companion: they can buy credits or wait and type into it, or you
+     close the applier and start another (`--applier` with a different one).
      A wait again on a `needs-human` that nothing has changed
      since does not return at once: it blocks until the prompt is answered, the applier moves (a
      new turn, the report) or the timeout passes, so start it in the background right after telling
@@ -110,7 +115,12 @@ in.
      the applier ended its turn with background work still in flight (a test run, a shell or a
      monitor, a scheduled wakeup) and will resume by itself: this is a pause, not a question. Wait
      again. If the next wait ends the same way, show the user the `background` count and point
-     them at the applier companion: the task may never end.
+     them at the applier companion: the task may never end. With `reason` `limit` (and `resets_at`)
+     the applier hit its usage limit and agk waits for the reset, without retries; after it agk
+     itself asks the applier to continue when it did not by itself, so no user is needed. Tell the
+     user the reset time once, and wait again with `--timeout` set to the seconds until `resets_at`
+     plus 900, never less than the default 3600: a short timeout costs a turn every time it passes.
+     The wait returns earlier when anything happens.
 
 3. **Send** the next round: review findings, the user's notes, or both, as markdown:
    ```bash

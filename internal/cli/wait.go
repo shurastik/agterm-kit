@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shurastik/agterm-kit/internal/agterm"
+	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/fsx"
 	"github.com/shurastik/agterm-kit/internal/review"
 	"github.com/shurastik/agterm-kit/internal/rundir"
@@ -28,9 +29,10 @@ var companionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 
 // waitOutcome is what `agk review wait` prints when result.json has no say.
 type waitOutcome struct {
-	Status string `json:"status"`
-	Round  int    `json:"round"`
-	Reason string `json:"reason,omitempty"`
+	Status   string `json:"status"`
+	Round    int    `json:"round"`
+	Reason   string `json:"reason,omitempty"`
+	ResetsAt string `json:"resets_at,omitempty"` // with reason "limit"
 }
 
 // ReviewWait implements `agk review wait <run-dir> [--timeout SECONDS]`.
@@ -130,7 +132,9 @@ func readOutput(path string) (raw []byte, exists bool, err error) {
 // Under one deadline it loops: decide from the output file and the reviewer's
 // agent status, act, and otherwise wait for the status in slices (the file
 // decides even when a hook never fires). It records an outcome only from a
-// valid output file or a spent fix-up budget.
+// valid output file or a spent fix-up budget. A turn that a usage limit
+// stopped is waited for (waitLimit) instead of asking the user, typing a
+// fix-up or failing the round.
 func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, companion string, left time.Duration) int {
 	rd := rundir.RoundDir(run.dir, k)
 	out := outputPath(run.dir, k)
@@ -148,6 +152,7 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 	// budget the slices still count and the clock's remainder, so waits that
 	// succeeded (and took time) spend it too.
 	deadline := e.Now().Add(left)
+	var announced time.Time // the reset this wait already said it waits for
 	for {
 		left = min(left, deadline.Sub(e.Now()))
 		raw, exists, err := readOutput(out)
@@ -157,6 +162,9 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 		fixups, err := readFixups(rd)
 		if err != nil {
 			return e.errorf("%v", err)
+		}
+		if run.state.Worker.Harness == config.Claude {
+			limitProvesStart(run.dir, k, fixups)
 		}
 		started := fixups == 0
 		if !started {
@@ -180,6 +188,37 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 			}
 		}
 		act := review.Decide(k, raw, exists, status, werr, fixups, started, settled, idleConfirmed)
+		if endsTheTurnWithoutAReview(act) {
+			screen := "" // a completed status decides without a screen read
+			switch {
+			case settled:
+				screen = settle.watch.prev
+			case status == "idle" && confirm != nil:
+				screen = confirm.watch.prev
+			}
+			if hit, ok := e.reviewLimit(run, k, screen); ok {
+				// The limited turn ran, so the round has started.
+				markStarted(run.dir, k)
+				watch := e.reviewLimitWatch(ctx, run, k, companion, settled)
+				watch.announced = announced
+				out, rest, err := e.waitLimit(ctx, watch, hit, max(left, 0))
+				if err != nil {
+					return e.errorf("%v", err)
+				}
+				if out != nil {
+					if settled {
+						status = "active"
+					}
+					return e.reviewLimitOutcome(run.dir, k, out, status)
+				}
+				announced, left = watch.announced, rest
+				if settle != nil {
+					settle.reset()
+				}
+				status, werr = "", nil
+				continue
+			}
+		}
 		switch act.Kind {
 		case review.Completed:
 			return e.recordCompleted(ctx, run, k, act.Review, rep)
@@ -221,6 +260,19 @@ func (e *Env) waitInteractive(ctx context.Context, run reviewRun, k int, compani
 			return e.errorf("wait for reviewer %s: %v", companion, werr)
 		}
 	}
+}
+
+// endsTheTurnWithoutAReview reports an action that takes a turn's end for a
+// question, an invalid output or a failed round: a usage limit is asked for
+// first.
+func endsTheTurnWithoutAReview(act review.Action) bool {
+	switch act.Kind {
+	case review.Fixup, review.RecordBlocked:
+		return true
+	case review.NeedsHuman:
+		return act.Reason == review.ReasonNoOutput
+	}
+	return false
 }
 
 // waitStep waits for the next agent status that can move the round on, in

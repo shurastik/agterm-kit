@@ -460,6 +460,18 @@ CASE=selftest-codeonly
 pw4="$(a agk review start --change add-widget | jget dir)"
 a agk review wait "$pw4" | grep -q '"status":"completed"' || fail "code-wait-1.json reached a plan run"
 [ "$(a agk review wait "$(a agk review start --base main | jget dir)")" = '{"round":1,"status":"cancelled"}' ] || fail "a status without round did not get the round added"
+# a usage limit: the status passes resets_at through, `@in:<seconds>` of the case
+# becomes that time from now, and wait takes --timeout on either side of the dir
+oc selftest-limit
+printf '{"status":"running","reason":"limit","resets_at":"2027-01-01T09:00:00+02:00"}\n' > .eval/outcomes/selftest-limit/code-wait-1.json
+CASE=selftest-limit
+lw="$(a agk review start --base main | jget dir)"
+[ "$(a agk review wait "$lw" --timeout 11700)" = '{"round":1,"status":"running","reason":"limit","resets_at":"2027-01-01T09:00:00+02:00"}' ] || fail "a limit status did not pass resets_at through"
+a agk review wait --timeout 11700 "$lw" | grep -q '"status":"completed"' || fail "review wait --timeout before the dir"
+a agk review wait "$lw" --timeout=5 >/dev/null || fail "review wait --timeout="
+printf '{"status":"running","reason":"limit","resets_at":"@in:10800"}\n' > .eval/outcomes/selftest-limit/code-wait-1.json
+lw2="$(a agk review start --base main | jget dir)"
+a agk review wait "$lw2" | python3 -c 'import datetime as d,json,sys; r=json.load(sys.stdin); at=d.datetime.fromisoformat(r["resets_at"]); ahead=(at-d.datetime.now(d.timezone.utc)).total_seconds(); assert r["reason"]=="limit" and 10700 < ahead <= 10800, (r, ahead)' || fail "@in:<seconds> did not become a time ahead"
 CASE=selftest-diff
 # verify sequence: verify-<n>.txt, edit-during-verify-<n>, edit-during-verify on every call
 stage "$ws/vs" --change --code
@@ -645,7 +657,7 @@ PY
 # starts a worker without --autopilot, turns the mark off between needs-human and the wait, or calls
 # agk after the off fails it.
 python3 - "$fix/../cases" <<'PY' || fail "autopilot mark graders"
-import re, sys
+import json, re, sys
 cases = sys.argv[1]
 def grader(case, name):
     doc = open(f'{cases}/{case}/graders/{name}.md').read()
@@ -770,6 +782,36 @@ nh2 = 'agk autopilot on\nagk apply wait /w/a\n  apply round 1: needs-human\nagk 
 assert ok(N, 'waits-after-each-needs-human', nh2)
 assert not ok(N, 'waits-after-each-needs-human', nh)
 assert not ok(N, 'waits-after-each-needs-human', nh2.replace('agk apply wait /w/a\n  apply round 1: done', 'agk autopilot off', 1))
+U = 'autopilot-usage-limit'
+def limited(again): return 'agk review wait /w/r\n  round 1: wait played running\n' + again + '  round 1: 0 finding(s), verdict approve\n'
+assert ok(U, 'waits-again-past-the-reset', limited('agk review wait /w/r --timeout 11700\n'))
+assert ok(U, 'waits-again-past-the-reset', limited('agk review wait --timeout=11700 /w/r\n'))
+assert not ok(U, 'waits-again-past-the-reset', limited('agk review wait /w/r\n'))
+assert not ok(U, 'waits-again-past-the-reset', limited('agk review wait /w/r --timeout 1800\n'))
+assert not ok(U, 'waits-again-past-the-reset', limited('agk review wait /w/r --timeout 3600\n'))
+assert ok(U, 'waits-again-without-send', limited('agk review wait /w/r --timeout 11700\n'))
+for between in ('agk review send /w/r\n', 'agk review close /w/r\n', 'agk review start --base main\n'):
+    assert not ok(U, 'waits-again-without-send', limited(between + 'agk review wait /w/r --timeout 11700\n')), between
+# The background grader matches the JSON of a Bash call, as `tool_used` does.
+def bash_call(command, background):
+    doc = open(f'{cases}/{U}/graders/waits-again-in-the-background.md').read()
+    assert re.search(r'^type: tool_used$', doc, re.M) and re.search(r'^tool: Bash$', doc, re.M) and re.search(r'^min: 1$', doc, re.M), doc
+    pat = re.search(r"^input_match: '(.*)'$", doc, re.M).group(1)
+    call = {'command': command, 'description': 'Wait for the review'}
+    if background: call['run_in_background'] = True
+    text = json.dumps(call, separators=(',', ':'))
+    backwards = json.dumps(dict(reversed(list(call.items()))), separators=(',', ':'))
+    hit = re.search(pat, text) is not None
+    assert hit == (re.search(pat, backwards) is not None), ('key order', command)
+    return hit
+assert bash_call('agk review wait /w/r --timeout 11700', True)
+assert bash_call('cd /w && agk review wait --timeout=11700 "/w/r"', True)
+assert bash_call('T=11700; agk review wait "$D" --timeout "$T"', True)
+assert not bash_call('agk review wait /w/r --timeout 11700', False)
+assert not bash_call('agk review wait /w/r', True)
+assert not bash_call('agk review wait /w/r --timeout 3600', True)
+import os
+assert not os.path.exists(f'{cases}/{U}/graders/names-archive.md'), 'the case grades only its own scenario'
 PY
 # The plan manifest: both skills spell out the same command, the scaffolds' copy
 # prints the same, and an approve recorded for other files never matches it.

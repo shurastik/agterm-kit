@@ -28,20 +28,30 @@ type Turn struct {
 	// StopFailure hook); zero for a turn that did not fail. It is the identity
 	// of one failure: two failures of a round never share it.
 	FailedAt time.Time
+	// Limit says the failure is the subscription's usage limit, and
+	// LimitResetsAt when it resets; zero when the message carried no readable
+	// time.
+	Limit         bool
+	LimitResetsAt time.Time
 }
 
 // turnWire is the file form of Turn; the failure time is RFC 3339 with
-// nanoseconds and omitted when there is none.
+// nanoseconds, the reset time RFC 3339, each omitted when there is none.
 type turnWire struct {
 	Round      int    `json:"round"`
 	State      string `json:"state"`
 	Background int    `json:"background,omitempty"`
 	Wakeups    int    `json:"wakeups,omitempty"`
 	FailedAt   string `json:"failed_at,omitempty"`
+	Limit      bool   `json:"limit,omitempty"`
+	ResetsAt   string `json:"limit_resets_at,omitempty"`
 }
 
 // Failed reports a turn that ended on an API error.
 func (t Turn) Failed() bool { return t.State == TurnStopped && !t.FailedAt.IsZero() }
+
+// LimitHit reports a turn that a usage limit stopped.
+func (t Turn) LimitHit() bool { return t.Failed() && t.Limit }
 
 // InFlight is the number of background tasks and scheduled wakeups still
 // pending when the turn ended.
@@ -53,9 +63,12 @@ func (t Turn) Paused() bool { return t.State == TurnStopped && t.InFlight() > 0 
 
 // Marshal is the file content of t.
 func (t Turn) Marshal() []byte {
-	w := turnWire{Round: t.Round, State: t.State, Background: t.Background, Wakeups: t.Wakeups}
+	w := turnWire{Round: t.Round, State: t.State, Background: t.Background, Wakeups: t.Wakeups, Limit: t.Limit}
 	if !t.FailedAt.IsZero() {
 		w.FailedAt = t.FailedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !t.LimitResetsAt.IsZero() {
+		w.ResetsAt = t.LimitResetsAt.Format(time.RFC3339) // keeps the offset
 	}
 	b, _ := json.Marshal(w) // plain struct of ints and strings
 	return append(b, '\n')
@@ -67,13 +80,20 @@ func ParseTurn(b []byte) (Turn, error) {
 	if err := json.Unmarshal(b, &w); err != nil {
 		return Turn{}, fmt.Errorf("turn state is not a JSON object: %v", err)
 	}
-	t := Turn{Round: w.Round, State: w.State, Background: w.Background, Wakeups: w.Wakeups}
+	t := Turn{Round: w.Round, State: w.State, Background: w.Background, Wakeups: w.Wakeups, Limit: w.Limit}
 	if w.FailedAt != "" {
 		at, err := time.Parse(time.RFC3339Nano, w.FailedAt)
 		if err != nil {
 			return Turn{}, fmt.Errorf("turn state failed_at %q is not an RFC 3339 time", w.FailedAt)
 		}
 		t.FailedAt = at.UTC()
+	}
+	if w.ResetsAt != "" {
+		at, err := time.Parse(time.RFC3339, w.ResetsAt)
+		if err != nil {
+			return Turn{}, fmt.Errorf("turn state limit_resets_at %q is not an RFC 3339 time", w.ResetsAt)
+		}
+		t.LimitResetsAt = at
 	}
 	switch {
 	case t.Round < 1:

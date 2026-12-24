@@ -18,6 +18,7 @@ import (
 	"github.com/shurastik/agterm-kit/internal/config"
 	"github.com/shurastik/agterm-kit/internal/fsx"
 	"github.com/shurastik/agterm-kit/internal/harness"
+	"github.com/shurastik/agterm-kit/internal/limit"
 	"github.com/shurastik/agterm-kit/internal/rundir"
 )
 
@@ -516,32 +517,68 @@ func (e *Env) ApplyWait(ctx context.Context, args []string) int {
 	if run.state.TurnHooks {
 		return e.waitHooked(ctx, run, companion, left)
 	}
+	return e.waitUnhooked(ctx, run, companion, left)
+}
+
+// waitUnhooked is `agk apply wait` for an applier without turn-state hooks: the
+// agent status says when its turn is over. A codex applier whose turn a usage
+// limit stopped, as its screen says, is waited for (waitLimit) and then decided
+// again.
+func (e *Env) waitUnhooked(ctx context.Context, run applyRun, companion string, left time.Duration) int {
 	var status string
 	var werr error
-	found := false
-	if !roundStarted(run.dir, run.round) {
-		// Unconfirmed start (a trust prompt, a slow login): a fresh session's
-		// idle would read as "turn over". Wait for the round to begin; a first
-		// round may also already have ended (completed) or be asking (blocked).
-		until := []string{"active", "blocked"}
-		if run.round == 1 {
-			until = append(until, "completed")
+	var report []byte
+	var announced time.Time // the reset this wait already said it waits for
+	deadline := e.Now().Add(left)
+	for {
+		var screen string // of a codex idle that ended the turn
+		status, werr = "", nil
+		found := false
+		if !roundStarted(run.dir, run.round) {
+			// Unconfirmed start (a trust prompt, a slow login): a fresh session's
+			// idle would read as "turn over". Wait for the round to begin; a first
+			// round may also already have ended (completed) or be asking (blocked).
+			until := []string{"active", "blocked"}
+			if run.round == 1 {
+				until = append(until, "completed")
+			}
+			status, werr, found, left = e.waitSliced(ctx, companion, until, left, reportPath(run.dir, run.round))
+			if status == "active" {
+				markStarted(run.dir, run.round)
+				status = ""
+			}
 		}
-		status, werr, found, left = e.waitSliced(ctx, companion, until, left, reportPath(run.dir, run.round))
-		if status == "active" {
-			markStarted(run.dir, run.round)
-			status = ""
+		if !found && werr == nil && status == "" {
+			status, screen, werr = e.waitTurnOver(ctx, run, companion, left)
 		}
-	}
-	if !found && werr == nil && status == "" {
-		status, werr = e.waitTurnOver(ctx, run, companion, left)
-	}
-	if werr != nil && !errors.Is(werr, agterm.ErrGone) && !errors.Is(werr, agterm.ErrTimeout) {
-		return e.errorf("wait for applier %s: %v", companion, werr)
-	}
-	// The hooks may report the end of the turn before the file is flushed.
-	if report, err = readReport(run.dir, run.round); err != nil {
-		return e.errorf("%v", err)
+		if werr != nil && !errors.Is(werr, agterm.ErrGone) && !errors.Is(werr, agterm.ErrTimeout) {
+			return e.errorf("wait for applier %s: %v", companion, werr)
+		}
+		// The hooks may report the end of the turn before the file is flushed.
+		var err error
+		if report, err = readReport(run.dir, run.round); err != nil {
+			return e.errorf("%v", err)
+		}
+		msg, limited := limit.CodexScreen(screen)
+		if report != nil || werr != nil || status != "idle" || !limited {
+			break
+		}
+		// The limited turn ran, so the round has started.
+		markStarted(run.dir, run.round)
+		watch := e.codexLimitWatch(run, companion)
+		watch.announced = announced
+		out, rest, err := e.waitLimit(ctx, watch, e.codexHit(run.dir, run.round, msg), max(min(left, deadline.Sub(e.Now())), 0))
+		if err != nil {
+			return e.errorf("%v", err)
+		}
+		if out != nil {
+			return e.applyLimitOutcome(run, out)
+		}
+		announced, left = watch.announced, rest
+		if left <= 0 {
+			werr = agterm.ErrTimeout // the worker moved as the budget ran out
+			break
+		}
 	}
 	return e.emitApply(run, apply.Decide(run.round, report, status, werr, nil, hasLoopMarker(run.dir, run.round), generationMarker(run.dir, run.round), loopHistory(run.dir, run.round, run.state.FreshSessions)), status)
 }
@@ -558,8 +595,9 @@ type sendRound struct {
 // waitTurnOver waits up to left for the end of the turn of an applier without
 // turn state, or for its report. The status decides, but a codex applier's can
 // read idle for a moment mid-turn: its idle counts only once the screen
-// confirms it, and an active sends the wait back to the turn's end.
-func (e *Env) waitTurnOver(ctx context.Context, run applyRun, companion string, left time.Duration) (status string, err error) {
+// confirms it, and an active sends the wait back to the turn's end. screen is
+// the one that confirmed an idle, empty otherwise.
+func (e *Env) waitTurnOver(ctx context.Context, run applyRun, companion string, left time.Duration) (status, screen string, err error) {
 	path := reportPath(run.dir, run.round)
 	confirm := codexIdleConfirmer(run.state.Worker.Harness)
 	// Waits that succeed take time too: one deadline bounds them all.
@@ -567,15 +605,15 @@ func (e *Env) waitTurnOver(ctx context.Context, run applyRun, companion string, 
 	for {
 		status, err, _, left = e.waitSliced(ctx, companion, []string{"completed", "blocked", "idle"}, left, path)
 		if err != nil || status != "idle" || confirm == nil {
-			return status, err
+			return status, "", err
 		}
 		left = min(left, deadline.Sub(e.Now()))
 		status, err, left = e.confirmIdle(ctx, companion, confirm, left, func() bool { return fileExists(path) })
 		if err != nil || status != "active" {
-			return status, err
+			return status, confirm.watch.prev, err
 		}
 		if left = min(left, deadline.Sub(e.Now())); left <= 0 {
-			return "", agterm.ErrTimeout
+			return "", "", agterm.ErrTimeout
 		}
 	}
 }

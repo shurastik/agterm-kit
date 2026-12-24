@@ -195,7 +195,8 @@ agk review wait <run dir>                # {"status":"completed|blocked|needs-hu
 prompt in its companion: answer it there, then wait. `needs-human` means the worker needs you in its
 companion: a question, a permission prompt (`reason` `permission`), a turn that ended without its
 report or findings file (`no-report` / `no-output`), an invalid report (`invalid-report`), an API
-error (`api-error`) or a pi applier that looped in a round that already holds a fresh marker
+error (`api-error`), a usage limit that agk cannot wait out (`limit`, see below) or a pi applier that
+looped in a round that already holds a fresh marker
 (`compaction-loop` or `generation-loop`, see the pi applier below): the fresh session did not help
 either. Wait again once it is done: `agk apply wait` and `agk review wait`
 record the `needs-human` they printed (`rounds/<k>/needs-human.json`), and a repeated wait on the same
@@ -228,7 +229,26 @@ keeps the count so a later wait continues the schedule. Each retry is noted on s
 passes during a pause it prints `{"status":"running","round":3,"reason":"retry","retries":2}`; wait
 again. When the retries are used up, or the retry line never starts, it prints `needs-human` with
 `reason` `api-error`. A report, a permission prompt or a turn you started yourself in the companion
-cancels the retry. Only runs started by this agk version have the hook.
+cancels the retry. Only runs started by this agk version have the hook. A usage limit is not retried
+on this schedule: the wait handles it as described next.
+
+A codex or claude worker inside agterm that hits its subscription's usage limit writes no report or
+findings and asks nothing, so both waits wait it out. agk recognizes the limit from codex's `■ …
+You’ve hit your usage limit …` message when it is the last message on the companion's screen, and for
+claude from the `StopFailure` hook (`rate_limit` with a `You've hit your … limit` message; the claude
+applier records it in `turn.json`, the claude reviewer in `<run dir>/limit-hit.json`). Only the reset
+time is kept, never the message. The wait types nothing until the reset, however far away it is, a
+weekly limit included, and follows the round as usual as soon as the worker moves by itself or
+because you typed into its companion. When the timeout passes first it prints
+`{"status":"running","round":6,"reason":"limit","resets_at":"2026-12-24T19:28:00+02:00"}`; wait again,
+best with a `--timeout` that ends after `resets_at`. 3 minutes after the reset, if the worker is still
+stopped, the wait types one line into the companion that asks it to continue the round (not the
+round's kickoff line), at most 3 lines, 10 minutes apart, counted in `rounds/<k>/limit.json` and noted
+on stderr. It prints `needs-human` with `reason` `limit` when the message has no readable reset time,
+or when the worker is still stopped 10 minutes after the third line: look at the companion, then wait
+again, or close the worker and start another. With no wait running nothing is typed; the next wait
+does it. A claude reviewer whose turn ends on another API error counts as ended rather than busy. Pi workers and inline runs outside agterm have no such handling, and a
+claude reviewer started by an older agk is not recognized.
 
 A native claude applier's agent status can stay `active` after its turn ended (your own status hooks
 do not run on an API error). For a run with turn hooks, `turn.json` recording the latest round as

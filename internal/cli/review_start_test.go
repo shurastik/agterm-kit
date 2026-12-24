@@ -160,7 +160,7 @@ func TestReviewStartClaudeInteractive(t *testing.T) {
 		t.Fatalf("worker.json = %+v", s)
 	}
 	settings, err := os.ReadFile(filepath.Join(dir, "reviewer-settings.json"))
-	if err != nil || !strings.Contains(string(settings), "'/usr/local/bin/agk' review hook completed") {
+	if err != nil || !strings.Contains(string(settings), "'/usr/local/bin/agk' review hook completed '"+dir+"'") {
 		t.Fatalf("reviewer-settings.json: %v %s", err, settings)
 	}
 	prompt, _ := os.ReadFile(filepath.Join(dir, "rounds", "1", "prompt.md"))
@@ -256,6 +256,23 @@ func TestReviewStartRejectsUnquotablePaths(t *testing.T) {
 				t.Fatalf("no companion expected: %v", h.ctl.Calls)
 			}
 		})
+	}
+}
+
+// The claude reviewer's hooks take the run directory: one that cannot be
+// quoted is refused before anything exists.
+func TestReviewStartRejectsUnquotableRunDirectory(t *testing.T) {
+	h := newHarness(t, true)
+	root := filepath.Join(t.TempDir(), `a\b`)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptScope(h, root)
+	if code := h.env.ReviewStart(context.Background(), []string{"--reviewer", "claude"}); code == 0 {
+		t.Fatal("want non-zero exit")
+	}
+	if len(h.ctl.Calls) != 0 || exists(filepath.Join(root, ".agk")) {
+		t.Fatalf("no companion and no run dir expected: %v", h.ctl.Calls)
 	}
 }
 

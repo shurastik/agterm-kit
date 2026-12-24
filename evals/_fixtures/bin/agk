@@ -9,7 +9,8 @@
 # A case may hold plan and code review outcomes side by side (plan-round-<k>.json
 # for a --change run, code-round-<k>.json for a diff run, round-<k>.json for both)
 # and status outcomes that `review wait` plays once instead of the review
-# (plan-wait-<k>.json, code-wait-<k>.json). `apply start|wait|send` play an
+# (plan-wait-<k>.json, code-wait-<k>.json); `@in:<seconds>` in one (a usage
+# limit's resets_at) becomes that time from now. `apply start|wait|send` play an
 # applier: apply-round-<k>.json is the round's report (done by default, which
 # also writes the code file widget.go), apply-wait-<k>.json a status `apply wait`
 # plays once first (needs-human, cancelled); apply-wait-<k>-2.json and -3 play on
@@ -69,8 +70,14 @@ apply_run() { # validate an apply run dir: a round counter and a worker.json, no
   (cd "$d" && pwd -P)
 }
 play_json() { # file round -> the file's JSON object on one line, "round" added when missing
-  local c rest
+  local c rest n at
   c="$(tr -d '\n' < "$1")"
+  # A time that must lie ahead whenever the case runs: @in:<seconds> from now.
+  if [[ "$c" =~ @in:([0-9]+) ]]; then
+    n="${BASH_REMATCH[1]}"
+    at="$(date -v+"${n}"S '+%Y-%m-%dT%H:%M:%S%z')"
+    c="${c//@in:$n/${at:0:22}:${at:22}}"
+  fi
   case "$c" in
     *'"round"'*) printf '%s\n' "$c" ;;
     *) rest="${c#*\{}"; rest="${rest#"${rest%%[![:space:]]*}"}"
@@ -166,7 +173,16 @@ case "$cmd $sub" in
   printf '{"companion":"%s","dir":"%s","started":true}\n' "$companion" "$dir"
   ;;
 "review wait")
-  dir="$(run_dir "${3:-}")" || exit 1
+  shift 2
+  d=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout) need --timeout $#; shift 2 ;;
+      --timeout=*) shift ;;
+      *) d="$1"; shift ;;
+    esac
+  done
+  dir="$(run_dir "$d")" || exit 1
   k="$(cat "$dir/round")"; rd="$dir/rounds/$k"
   if [ -f "$dir/base" ]; then kind=code; else kind=plan; fi
   if [ ! -f "$rd/review.json" ]; then

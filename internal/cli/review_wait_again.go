@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,6 +19,9 @@ import (
 type reviewNeedsHuman struct {
 	Reason string `json:"reason"`
 	Status string `json:"status"`
+	// Output is, for the reason limit, the sha256 of the output file the wait
+	// saw, empty when there was none.
+	Output string `json:"output_sha256,omitempty"`
 }
 
 // reviewNeedsHumanOutcome prints a needs-human of round k and records it in the
@@ -26,9 +31,34 @@ func (e *Env) reviewNeedsHumanOutcome(dir string, k int, reason, status string) 
 	return e.printJSON(waitOutcome{Status: "needs-human", Round: k, Reason: reason})
 }
 
+// outputHash is the sha256 of round k's output file, empty when there is none.
+func outputHash(dir string, k int) string {
+	b, err := os.ReadFile(outputPath(dir, k))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// reviewLimitOutcome prints what waitLimit decided for round k; status is the
+// agent status it decided on. A needs-human is recorded first, like every
+// other one.
+func (e *Env) reviewLimitOutcome(dir string, k int, out *limitOutcome, status string) int {
+	if out.status == "needs-human" {
+		if out.reason != reasonLimit {
+			return e.reviewNeedsHumanOutcome(dir, k, out.reason, out.agentStatus)
+		}
+		// An invalid output file may be on disk: it must not end the hold.
+		_ = rundir.WriteJSON(rundir.RoundDir(dir, k), needsHumanFile,
+			reviewNeedsHuman{Reason: out.reason, Status: status, Output: outputHash(dir, k)})
+	}
+	return e.printJSON(waitOutcome{Status: out.status, Round: k, Reason: out.reason, ResetsAt: out.resetsAt})
+}
+
 // holdRepeatedReview is the start of a review wait on a round whose last printed
-// outcome was a needs-human that still stands (no output file; for a permission
-// prompt, the prompt still open): it waits for a change instead of printing it
+// outcome was a needs-human that still stands (no output file, or for the
+// reason limit the same one; for a permission prompt, the prompt still open): it waits for a change instead of printing it
 // again. done is true when it printed an outcome (code). Otherwise the normal
 // wait goes on with rest; when the timeout passed with nothing changed, rest is
 // just enough to decide once from the current state.
@@ -39,6 +69,9 @@ func (e *Env) holdRepeatedReview(ctx context.Context, run reviewRun, k int, comp
 		return 0, false, left
 	}
 	written := func() bool { return fileExists(outputPath(run.dir, k)) }
+	if rec.Reason == reasonLimit {
+		written = func() bool { return outputHash(run.dir, k) != rec.Output }
+	}
 	if written() {
 		return 0, false, left
 	}

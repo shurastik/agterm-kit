@@ -175,3 +175,31 @@ func TestDecideWithACompactionLoop(t *testing.T) {
 		t.Errorf("reason = %q", ReasonCompactionLoop)
 	}
 }
+
+// A turn stopped by a usage limit is waited for, not retried and not a missing
+// report.
+func TestDecideWithAUsageLimit(t *testing.T) {
+	failed := time.Date(2026, 12, 24, 16, 30, 0, 0, time.UTC)
+	resets := time.Date(2026, 12, 24, 20, 40, 0, 0, time.FixedZone("", 2*3600))
+	turn := &Turn{Round: 3, State: TurnStopped, FailedAt: failed, Limit: true, LimitResetsAt: resets}
+	noTime := &Turn{Round: 3, State: TurnStopped, FailedAt: failed, Limit: true}
+	want := Outcome{Status: "running", Round: 3, Reason: ReasonLimit, ResetsAt: "2026-12-24T20:40:00+02:00"}
+	for _, c := range []struct {
+		status string
+		err    error
+	}{{"", agterm.ErrTimeout}, {"completed", nil}, {"idle", nil}} {
+		if got := Decide(3, nil, c.status, c.err, turn, false, nil, History{}); got != want {
+			t.Errorf("status %q err %v: %+v, want %+v", c.status, c.err, got, want)
+		}
+	}
+	if got := Decide(3, nil, "", agterm.ErrTimeout, noTime, false, nil, History{}); got != (Outcome{Status: "running", Round: 3, Reason: ReasonLimit}) {
+		t.Errorf("no reset time: %+v", got)
+	}
+	if got := Decide(3, nil, "blocked", nil, turn, false, nil, History{}); got.Reason != "permission" || got.ResetsAt != "" {
+		t.Errorf("permission: %+v", got)
+	}
+	b, err := json.Marshal(want)
+	if err != nil || string(b) != `{"status":"running","round":3,"reason":"limit","resets_at":"2026-12-24T20:40:00+02:00"}` {
+		t.Errorf("json = %s %v", b, err)
+	}
+}

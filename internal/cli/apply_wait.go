@@ -81,7 +81,9 @@ func readTurnOf(dir string, k int) (raw []byte, t apply.Turn, ok bool) {
 //   - the turn ended with nothing in flight: no report, ask the companion once
 //     more and decide;
 //   - no turn state yet although the round started: wait for the status to show
-//     the turn over, then give the hooks turnFallback and decide.
+//     the turn over, then give the hooks turnFallback and decide;
+//   - the turn failed: retry it on the schedule, or, when a usage limit stopped
+//     it, wait for the reset (waitLimit).
 func (e *Env) waitHooked(ctx context.Context, run applyRun, companion string, left time.Duration) int {
 	k := run.round
 	// finish prints the outcome. The report and the turn state are re-read
@@ -114,6 +116,7 @@ func (e *Env) waitHooked(ctx context.Context, run applyRun, companion string, le
 	}
 	fail := func(werr error) int { return e.errorf("wait for applier %s: %v", companion, werr) }
 	started := roundStarted(run.dir, k)
+	var announced time.Time // the reset this wait already said it waits for
 	for {
 		report, err := readReport(run.dir, k)
 		if err != nil {
@@ -139,6 +142,17 @@ func (e *Env) waitHooked(ctx context.Context, run applyRun, companion string, le
 			return !bytes.Equal(now, raw)
 		}
 		switch {
+		case have && started && turn.LimitHit():
+			watch := hookedLimitWatch(run, companion, raw)
+			watch.announced = announced
+			out, rest, err := e.waitLimit(ctx, watch, limitHit{turn.LimitResetsAt}, left)
+			if err != nil {
+				return e.errorf("%v", err)
+			}
+			if out != nil {
+				return e.applyLimitOutcome(run, out)
+			}
+			announced, left = watch.announced, rest
 		case have && started && turn.Failed():
 			// The turn ended on an API error: retry it after a pause.
 			code, again, rest := e.retryFailed(ctx, run, companion, raw, turn, left, changed, finish, fail, emit)

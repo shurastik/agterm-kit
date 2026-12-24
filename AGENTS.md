@@ -70,6 +70,7 @@ agk apply start <change> [--applier H[@P][:M]] [--worktree | --no-worktree] [--n
 agk apply wait <dir>                         # {"status":"done|blocked|needs-human|cancelled|running","round":K,...}
                                              # claude run with turn hooks (turn.json): a turn that ended with background
                                              # work in flight is a pause: running + "reason":"background"
+                                             # usage limit: running + "reason":"limit" + resets_at
 agk apply send <dir> (<file>|--stdin)        # next round with findings/notes once the turn is over
 agk apply close <dir>
 agk review start [--base main [--for <change>] | --change <change>] [--reviewer H[@P][:M]] [--autopilot]
@@ -77,7 +78,8 @@ agk review start [--base main [--for <change>] | --change <change>] [--reviewer 
                                              # (inline: {"companion":null,"dir"});
                                              # --change reviews an OpenSpec change's plan, not a diff
 agk review wait <dir> [--timeout SECONDS]    # {"status":"completed|blocked|needs-human|cancelled|running","round":K,...}
-                                             # needs-human + reason no-output|permission: the reviewer needs the user
+                                             # needs-human + reason no-output|permission|limit: the reviewer needs the user;
+                                             # running + reason limit + resets_at: waiting out a usage limit
 agk review send <dir> [--note FILE] [--timeout SECONDS]
                                              # re-review round, typed into the same reviewer session once its turn
                                              # is over (default 600 s)
@@ -126,6 +128,7 @@ decisions and stops before `/agk-archive`).
 | `internal/worktree/` | Real-git operations of worktree mode (`Git`): locate the main checkout and `.worktrees/<change>`, pull `--ff-only`, plan commit through a pathspec, `worktree add` with `branch.<change>.agkBase`, status, archived-on-branch, rebase with abort, ff-only merge, remove, `branch -d`; tested on temporary repositories with a bare `origin` |
 | `internal/rundir/` | `.agk/<kind>/<run>/` directories: numbering, rounds, `worker.json` |
 | `internal/apply/` | Applier prompts and rules, round report validation, wait decision, openspec state |
+| `internal/limit/` | Usage limit messages: codex's screen, claude's `StopFailure` input, the reset time; no I/O |
 | `internal/review/` | Review scope from git (with a working-tree fingerprint per diff round), prompts (with the output-file variant) and the fix-up prompt, review JSON parse/validate, wait decision (`Decide`), info lines |
 | `internal/cli/` | Subcommands over an injectable `Env` (Ctl, Driver, Collect, clock, ...); `worker.go` holds the plumbing both workers share (start handshake, sliced waits, typing a line once the turn is over) |
 | `internal/fsx/` | `ReplaceFile`: temp file + rename, never writes through symlinks |
@@ -163,10 +166,15 @@ reviewer's only writable directory `out/` (it writes `out/<k>.json`) and, for cl
   `<run>/turn.json` (round, `running`/`stopped`, in-flight counts). The round comes from the kickoff
   line the applier received, never from `<run>/round` (`agk apply send` moves that from outside). The
   hooks print nothing and exit 0 always. `worker.json` `turn_hooks` opts a run into reading it.
+  On a usage limit `agk apply hook fail` also records `limit` and `limit_resets_at` there.
 - The interactive applier and reviewer keep their `AGTERM_*` variables: their harness hooks are how
   agk learns that a turn ended, and agk never sets a worker companion's agent status itself (it sets
   only info lines). A claude reviewer runs `--restricted`, which drops the user's hooks, so agk
-  gives it its own through `--settings`: they run the hidden `agk review hook <state>`.
+  gives it its own through `--settings`: they run the hidden `agk review hook <state> <run>` (the form
+  without the run stays valid for a live reviewer of an older agk). Its `StopFailure` hook
+  (`failed`) sets `completed` and, on a usage limit, first writes `<run>/limit-hit.json`; the next
+  `active` removes it. A limit record holds times only, never the model's message
+  (`internal/limit` parses it, `internal/cli/limit.go` waits it out and keeps `rounds/<k>/limit.json`).
 - The reviewer is read-only by its harness, not its prompt: codex in a `workspace-write` sandbox whose
   only writable root is `out/`, claude restricted with `Edit(//<out>/**)` as its one write rule
   (Write rules are not matched). `extra_args` that widen this are refused by `agk review start`, and
